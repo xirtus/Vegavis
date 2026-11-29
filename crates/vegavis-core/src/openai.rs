@@ -148,6 +148,8 @@ impl Assembler {
             return change;
         }
         if let Some(m) = v.get("model").and_then(Value::as_str) { if self.model.is_empty() { self.model = m.into(); } }
+        // An Anthropic-style answer's own blocks (see crate::anthropic), kept to send back.
+        if let Some(b) = v.get("vegavis_blocks") { self.message.blocks = b.to_json(); }
         if let Some(u) = v.get("usage").filter(|u| !u.is_null()) {
             self.usage = Some(Usage { prompt: u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0), completion: u.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0) });
         }

@@ -7,6 +7,8 @@
 //! - [`http`]: HTTP/1.1 request bytes and an incremental response reader.
 //! - [`tools`] and [`agent`]: the tools the model may call and the loop that runs them,
 //!   asking the person before anything writes or runs.
+//! - [`anthropic`] and [`provider`]: Anthropic's Messages API, and the providers a
+//!   chat can pick (Zebra found by itself, other servers, cloud services).
 //! - [`backend`]: where answers come from (HTTP to Zebra or any server; Zebra in-process later).
 //! - [`edit`] and [`checkpoint`]: project work: exact edits, line diffs, text search,
 //!   and rolling an answer's file changes back.
@@ -22,6 +24,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod agent;
+pub mod anthropic;
 pub mod backend;
 pub mod chat;
 pub mod checkpoint;
@@ -31,5 +34,6 @@ pub mod http;
 pub mod json;
 pub mod mcp;
 pub mod openai;
+pub mod provider;
 pub mod skills;
 pub mod tools;
