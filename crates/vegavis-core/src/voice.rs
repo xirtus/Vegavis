@@ -54,8 +54,8 @@ pub fn read_wav(bytes: &[u8]) -> Result<(Vec<[i16; 2]>, u32), String> {
             if bits != 16 || !(1..=2).contains(&channels) { return Err(format!("The speech is {bits}-bit, {channels} channels; Vegavis plays 16-bit mono or stereo.")); }
             // Streamed WAVs say 0 or 0xFFFFFFFF: take what is there.
             let end = if len == 0 || body + len > bytes.len() { bytes.len() } else { body + len };
-            let samples: Vec<i16> = bytes[body..end].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
-            let frames = if channels == 1 { samples.iter().map(|&s| [s, s]).collect() } else { samples.chunks_exact(2).map(|c| [c[0], c[1]]).collect() };
+            let samples: Vec<i16> = bytes[body..end].as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes(*c)).collect();
+            let frames = if channels == 1 { samples.iter().map(|&s| [s, s]).collect() } else { samples.as_chunks::<2>().0.to_vec() };
             return Ok((frames, hz));
         }
         at = body + len + (len & 1);
