@@ -129,6 +129,11 @@ pub const BUILTIN: &[ToolSpec] = &[
         parameters: r#"{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}"#, risk: Risk::Read,
     },
     ToolSpec {
+        name: "delegate", label: "Hand a task to a helper",
+        description: "Starts a helper agent on a self-contained task (research, comparing sources, reading several pages) and answers with its findings. Helpers work at the same time: call delegate several times in one turn for independent parts. A helper can search and read the web and calculate, but can't change anything or see this chat, so put everything it needs in the task.",
+        parameters: r#"{"type":"object","properties":{"task":{"type":"string","description":"What to find out or do, with all the context it needs"},"persona":{"type":"string","description":"Optional: a persona name to work as"}},"required":["task"]}"#, risk: Risk::Read,
+    },
+    ToolSpec {
         name: "http_request", label: "Call a web API",
         description: "Sends an HTTP request (an API call) and answers the status and body. Where a secret belongs (a token in a header), write {{secret NAME}}: Vegavis fills it in as the request leaves, only for the hosts that secret allows; you never see the value. list_secrets names them.",
         parameters: r#"{"type":"object","properties":{"method":{"type":"string","description":"GET, POST, PUT, PATCH or DELETE"},"url":{"type":"string"},"headers":{"type":"object","additionalProperties":{"type":"string"}},"body":{"type":"string"}},"required":["url"]}"#, risk: Risk::Write,
