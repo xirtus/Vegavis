@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Vegavis, the SexOS assistant: everything that isn't drawing or I/O.
+//!
+//! - [`chat`]: messages, tool calls, sampling settings, the chat itself.
+//! - [`openai`]: the OpenAI-compatible API Zebra serves (and llama.cpp, Ollama, LM
+//!   Studio, Bionic, vLLM, cloud services): requests, streamed events, model lists.
+//! - [`http`]: HTTP/1.1 request bytes and an incremental response reader.
+//! - [`tools`] and [`agent`]: the tools the model may call and the loop that runs them,
+//!   asking the person before anything writes or runs.
+//! - [`backend`]: where answers come from (HTTP to Zebra or any server; Zebra in-process later).
+//! - [`file`]: `.vegavis` chat files, foreign chat exports, Markdown export.
+//!
+//! `no_std` + `alloc`, no dependencies: the SexOS program and host tests run the same
+//! code. The plan is docs/vegavis/PLAN.md.
+#![no_std]
+extern crate alloc;
+#[cfg(test)]
+extern crate std;
+
+pub mod agent;
+pub mod backend;
+pub mod chat;
+pub mod file;
+pub mod http;
+pub mod json;
+pub mod openai;
+pub mod tools;

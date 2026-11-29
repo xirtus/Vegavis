@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! A chat: who said what, the tool calls the model made and what they returned, and
+//! the settings it runs with. The same shape is the OpenAI wire format's message and
+//! Vegavis's chat file (`.vegavis`, see [`crate::file`]).
+use crate::json::{obj, Value};
+use alloc::{string::String, vec::Vec};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role { System, User, Assistant, Tool }
+
+impl Role {
+    pub fn name(self) -> &'static str {
+        match self { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Tool => "tool" }
+    }
+    pub fn from_name(s: &str) -> Option<Role> {
+        Some(match s { "system" | "developer" => Role::System, "user" => Role::User, "assistant" => Role::Assistant, "tool" => Role::Tool, _ => return None })
+    }
+}
+
+/// One call the model asked for: `arguments` is the JSON text it wrote.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ToolCall { pub id: String, pub name: String, pub arguments: String }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Message {
+    pub role: Role,
+    pub content: String,
+    /// The model's reasoning, when the server sends it apart (`reasoning_content`), or
+    /// what it wrote inside `<think>`: shown folded, never sent back.
+    pub reasoning: String,
+    pub tool_calls: Vec<ToolCall>,
+    /// For a [`Role::Tool`] message: the call it answers.
+    pub tool_call_id: String,
+    /// Seconds since 1970 when it was written (0 when unknown).
+    pub at: u64,
+}
+
+impl Message {
+    pub fn new(role: Role, content: &str) -> Message {
+        Message { role, content: content.into(), reasoning: String::new(), tool_calls: Vec::new(), tool_call_id: String::new(), at: 0 }
+    }
+    pub fn tool_result(call_id: &str, content: &str) -> Message {
+        let mut m = Message::new(Role::Tool, content);
+        m.tool_call_id = call_id.into();
+        m
+    }
+
+    /// The message as the API takes it (reasoning left out).
+    pub fn to_wire(&self) -> Value {
+        let mut o: Vec<(String, Value)> = Vec::new();
+        o.push(("role".into(), self.role.name().into()));
+        // OpenAI wants content null on an assistant turn that only calls tools.
+        let content = if self.content.is_empty() && !self.tool_calls.is_empty() { Value::Null } else { self.content.as_str().into() };
+        o.push(("content".into(), content));
+        if !self.tool_calls.is_empty() {
+            let calls = self.tool_calls.iter().map(|c| obj([
+                ("id", c.id.as_str().into()),
+                ("type", "function".into()),
+                ("function", obj([("name", c.name.as_str().into()), ("arguments", c.arguments.as_str().into())])),
+            ])).collect::<Vec<_>>();
+            o.push(("tool_calls".into(), calls.into()));
+        }
+        if self.role == Role::Tool { o.push(("tool_call_id".into(), self.tool_call_id.as_str().into())); }
+        Value::Object(o)
+    }
+
+    /// The message with everything Vegavis keeps (reasoning and time too), for files.
+    pub fn to_file(&self) -> Value {
+        let mut v = self.to_wire();
+        if let Value::Object(o) = &mut v {
+            if !self.reasoning.is_empty() { o.push(("reasoning".into(), self.reasoning.as_str().into())); }
+            if self.at != 0 { o.push(("at".into(), self.at.into())); }
+        }
+        v
+    }
+
+    pub fn from_value(v: &Value) -> Option<Message> {
+        let role = Role::from_name(v.str_of("role"))?;
+        let content = match v.get("content") {
+            Some(Value::String(s)) => s.clone(),
+            // Content parts: keep the text ones.
+            Some(Value::Array(parts)) => parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join(""),
+            _ => String::new(),
+        };
+        let mut m = Message::new(role, &content);
+        m.reasoning = v.str_of("reasoning").into();
+        m.tool_call_id = v.str_of("tool_call_id").into();
+        m.at = v.get("at").and_then(Value::as_u64).unwrap_or(0);
+        if let Some(calls) = v.get("tool_calls").and_then(Value::as_array) {
+            for c in calls {
+                let f = c.get("function");
+                m.tool_calls.push(ToolCall {
+                    id: c.str_of("id").into(),
+                    name: f.map(|f| f.str_of("name")).unwrap_or("").into(),
+                    arguments: match f.and_then(|f| f.get("arguments")) {
+                        Some(Value::String(s)) => s.clone(),
+                        Some(other) => other.to_json(),
+                        None => String::new(),
+                    },
+                });
+            }
+        }
+        Some(m)
+    }
+}
+
+/// How the model samples: OpenAI's names, sent only when set.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Sampling {
+    pub temperature: Option<f32>,
+    pub top_p: Option<f32>,
+    pub max_tokens: Option<u32>,
+    pub stop: Vec<String>,
+    /// Zebra and llama.cpp extras (ignored by servers that don't know them).
+    pub top_k: Option<u32>,
+    pub min_p: Option<f32>,
+    pub repeat_penalty: Option<f32>,
+    pub seed: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chat {
+    pub title: String,
+    /// The model id the server knows (`/v1/models`); empty asks for the server's default.
+    pub model: String,
+    /// The system prompt: who the assistant is in this chat.
+    pub system: String,
+    pub messages: Vec<Message>,
+    pub sampling: Sampling,
+    /// Names of the tools this chat may use ([`crate::tools`]).
+    pub tools: Vec<String>,
+    pub created: u64,
+}
+
+pub const DEFAULT_SYSTEM: &str = "You are Vegavis, the assistant built into SexOS. Answer clearly and briefly, use Markdown, and say when you are unsure. When a tool would help, call it.";
+
+impl Chat {
+    pub fn new() -> Chat {
+        Chat { title: String::new(), model: String::new(), system: DEFAULT_SYSTEM.into(), messages: Vec::new(), sampling: Sampling::default(), tools: Vec::new(), created: 0 }
+    }
+
+    /// The title to show: the chosen one, or the first words of the first question.
+    pub fn display_title(&self) -> String {
+        if !self.title.is_empty() { return self.title.clone(); }
+        match self.messages.iter().find(|m| m.role == Role::User) {
+            Some(m) => title_from(&m.content),
+            None => "New Chat".into(),
+        }
+    }
+
+    /// The messages to send: the system prompt first, then the whole chat.
+    pub fn wire_messages(&self) -> Vec<Value> {
+        let mut v = Vec::with_capacity(self.messages.len() + 1);
+        if !self.system.is_empty() { v.push(Message::new(Role::System, &self.system).to_wire()); }
+        v.extend(self.messages.iter().filter(|m| m.role != Role::System).map(Message::to_wire));
+        v
+    }
+}
+
+impl Default for Chat { fn default() -> Self { Chat::new() } }
+
+/// The first line of `text`, cut at a word near 40 characters.
+pub fn title_from(text: &str) -> String {
+    let line = text.trim().lines().next().unwrap_or("").trim();
+    if line.chars().count() <= 40 { return line.into(); }
+    let cut: String = line.chars().take(40).collect();
+    let at = cut.rfind(' ').filter(|i| *i > 20).unwrap_or(cut.len());
+    let mut t: String = cut[..at].trim_end().into();
+    t.push('\u{2026}');
+    t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::json::parse;
+
+    #[test]
+    fn wire_form() {
+        let mut a = Message::new(Role::Assistant, "");
+        a.tool_calls.push(ToolCall { id: "c1".into(), name: "now".into(), arguments: "{}".into() });
+        assert_eq!(a.to_wire().to_json(), r#"{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"now","arguments":"{}"}}]}"#);
+        let t = Message::tool_result("c1", "12:00");
+        assert_eq!(t.to_wire().to_json(), r#"{"role":"tool","content":"12:00","tool_call_id":"c1"}"#);
+        assert_eq!(Message::from_value(&parse(&a.to_wire().to_json()).unwrap()).unwrap(), a);
+    }
+
+    #[test]
+    fn titles() {
+        assert_eq!(title_from("  How do I graft a program?\nmore"), "How do I graft a program?");
+        assert_eq!(title_from("Explain the difference between a microkernel and a monolithic kernel please"), "Explain the difference between a\u{2026}");
+        let mut c = Chat::new();
+        assert_eq!(c.display_title(), "New Chat");
+        c.messages.push(Message::new(Role::User, "hello"));
+        assert_eq!(c.display_title(), "hello");
+        assert_eq!(c.wire_messages().len(), 2);
+    }
+}

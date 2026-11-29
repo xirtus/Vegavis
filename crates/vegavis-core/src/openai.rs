@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! The OpenAI-compatible API that Zebra serves (its stage Z7) and so do llama.cpp's
+//! server, Ollama, LM Studio, vLLM, Bionic and the cloud services: the chat request,
+//! the server-sent events of a streamed answer, and an [`Assembler`] that turns those
+//! events into one assistant [`Message`] as they arrive.
+use crate::chat::{Chat, Message, Role, ToolCall};
+use crate::json::{self, obj, Value};
+use crate::tools::ToolSpec;
+use alloc::{string::String, vec::Vec};
+
+/// The JSON body of `POST /v1/chat/completions`.
+pub fn chat_request(chat: &Chat, tools: &[ToolSpec], stream: bool) -> String {
+    let mut o: Vec<(String, Value)> = Vec::new();
+    if !chat.model.is_empty() { o.push(("model".into(), chat.model.as_str().into())); }
+    o.push(("messages".into(), Value::Array(chat.wire_messages())));
+    o.push(("stream".into(), stream.into()));
+    if stream { o.push(("stream_options".into(), obj([("include_usage", true.into())]))); }
+    let s = &chat.sampling;
+    if let Some(t) = s.temperature { o.push(("temperature".into(), t.into())); }
+    if let Some(t) = s.top_p { o.push(("top_p".into(), t.into())); }
+    if let Some(t) = s.max_tokens { o.push(("max_tokens".into(), t.into())); }
+    if let Some(t) = s.top_k { o.push(("top_k".into(), t.into())); }
+    if let Some(t) = s.min_p { o.push(("min_p".into(), t.into())); }
+    if let Some(t) = s.repeat_penalty { o.push(("repeat_penalty".into(), t.into())); }
+    if let Some(t) = s.seed { o.push(("seed".into(), t.into())); }
+    if !s.stop.is_empty() { o.push(("stop".into(), Value::Array(s.stop.iter().map(|x| x.as_str().into()).collect()))); }
+    if !tools.is_empty() {
+        o.push(("tools".into(), Value::Array(tools.iter().map(ToolSpec::to_wire).collect())));
+        o.push(("tool_choice".into(), "auto".into()));
+    }
+    Value::Object(o).to_json()
+}
+
+/// Splits a server-sent event stream into the `data:` payload of each event.
+#[derive(Default, Debug)]
+pub struct Sse { line: Vec<u8>, data: String, }
+
+impl Sse {
+    pub fn new() -> Sse { Sse::default() }
+    /// Feeds body bytes; calls `event` with each event's data as it completes.
+    pub fn feed(&mut self, bytes: &[u8], mut event: impl FnMut(&str)) {
+        for &b in bytes {
+            if b != b'\n' { self.line.push(b); continue; }
+            if self.line.last() == Some(&b'\r') { self.line.pop(); }
+            let line = core::mem::take(&mut self.line);
+            if line.is_empty() {
+                if !self.data.is_empty() { let d = core::mem::take(&mut self.data); event(&d); }
+                continue;
+            }
+            let text = String::from_utf8_lossy(&line);
+            if let Some(rest) = text.strip_prefix("data:") {
+                if !self.data.is_empty() { self.data.push('\n'); }
+                self.data.push_str(rest.strip_prefix(' ').unwrap_or(rest));
+            }
+            // `event:`, `id:`, `retry:` and `:` comments carry nothing Vegavis uses.
+        }
+    }
+    /// The stream ended: an event without its blank line still counts.
+    pub fn finish(&mut self, mut event: impl FnMut(&str)) {
+        if !self.line.is_empty() { self.feed(b"\n", &mut event); }
+        if !self.data.is_empty() { let d = core::mem::take(&mut self.data); event(&d); }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Usage { pub prompt: u64, pub completion: u64 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Finish { Stop, Length, ToolCalls, Other(String) }
+
+/// What one streamed event changed, for the window to redraw.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Change { pub text: bool, pub reasoning: bool, pub tools: bool, pub done: bool }
+
+/// Builds the assistant's message from streamed chunks (or one whole answer).
+#[derive(Debug)]
+pub struct Assembler {
+    pub message: Message,
+    pub finish: Option<Finish>,
+    pub usage: Option<Usage>,
+    pub error: Option<String>,
+    pub model: String,
+    /// Inside a `<think>` block the model wrote into its content.
+    thinking: bool,
+    /// The end of the content that may be the start of a `<think>` or `</think>` tag.
+    held: String,
+    pub done: bool,
+}
+
+impl Default for Assembler { fn default() -> Self { Assembler::new() } }
+
+impl Assembler {
+    pub fn new() -> Assembler {
+        Assembler { message: Message::new(Role::Assistant, ""), finish: None, usage: None, error: None, model: String::new(), thinking: false, held: String::new(), done: false }
+    }
+
+    /// One SSE `data:` payload.
+    pub fn event(&mut self, data: &str) -> Change {
+        let data = data.trim();
+        if data == "[DONE]" { self.end(); return Change { done: true, ..Change::default() }; }
+        match json::parse(data) {
+            Ok(v) => self.chunk(&v),
+            Err(_) => { self.error = Some(alloc::format!("The server sent something that isn't JSON: {}", short(data))); Change::default() }
+        }
+    }
+
+    /// A non-streamed answer (`stream: false`), or an error body.
+    pub fn whole(&mut self, body: &str) -> Change {
+        let mut c = match json::parse(body.trim()) {
+            Ok(v) => self.chunk(&v),
+            Err(_) => { self.error = Some(alloc::format!("The server's answer isn't JSON: {}", short(body))); Change::default() }
+        };
+        self.end();
+        c.done = true;
+        c
+    }
+
+    /// The stream is over: flush what was held back and pick up tool calls the model
+    /// wrote as text.
+    pub fn end(&mut self) {
+        if self.done { return; }
+        let held = core::mem::take(&mut self.held);
+        if self.thinking { self.message.reasoning.push_str(&held); } else { self.message.content.push_str(&held); }
+        if self.message.tool_calls.is_empty() {
+            let (text, calls) = text_tool_calls(&self.message.content);
+            if !calls.is_empty() {
+                self.message.content = text;
+                self.message.tool_calls = calls;
+                if self.finish.is_none() || self.finish == Some(Finish::Stop) { self.finish = Some(Finish::ToolCalls); }
+            }
+        }
+        for (i, c) in self.message.tool_calls.iter_mut().enumerate() {
+            if c.id.is_empty() { c.id = alloc::format!("call_{i}"); }
+            if c.arguments.trim().is_empty() { c.arguments = "{}".into(); }
+        }
+        self.message.content = String::from(self.message.content.trim_start_matches('\n'));
+        self.done = true;
+    }
+
+    fn chunk(&mut self, v: &Value) -> Change {
+        let mut change = Change::default();
+        if let Some(e) = v.get("error") {
+            let msg = match e { Value::String(s) => s.clone(), other => String::from(other.str_of("message")) };
+            self.error = Some(if msg.is_empty() { e.to_json() } else { msg });
+            return change;
+        }
+        if let Some(m) = v.get("model").and_then(Value::as_str) { if self.model.is_empty() { self.model = m.into(); } }
+        if let Some(u) = v.get("usage").filter(|u| !u.is_null()) {
+            self.usage = Some(Usage { prompt: u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0), completion: u.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0) });
+        }
+        let Some(choice) = v.get("choices").and_then(|c| c.at(0)) else { return change };
+        // Streams carry `delta`, whole answers `message`.
+        let part = choice.get("delta").or_else(|| choice.get("message"));
+        if let Some(d) = part {
+            for key in ["reasoning_content", "reasoning"] {
+                if let Some(r) = d.get(key).and_then(Value::as_str) { if !r.is_empty() { self.message.reasoning.push_str(r); change.reasoning = true; } }
+            }
+            if let Some(t) = d.get("content").and_then(Value::as_str) {
+                let (text, thought) = self.split_think(t);
+                change.text |= text;
+                change.reasoning |= thought;
+            }
+            if let Some(calls) = d.get("tool_calls").and_then(Value::as_array) {
+                for (n, c) in calls.iter().enumerate() {
+                    let i = c.get("index").and_then(Value::as_u64).map(|i| i as usize).unwrap_or(n);
+                    while self.message.tool_calls.len() <= i { self.message.tool_calls.push(ToolCall::default()); }
+                    let call = &mut self.message.tool_calls[i];
+                    if let Some(id) = c.get("id").and_then(Value::as_str) { if !id.is_empty() { call.id = id.into(); } }
+                    if let Some(f) = c.get("function") {
+                        if let Some(nm) = f.get("name").and_then(Value::as_str) { call.name.push_str(nm); }
+                        match f.get("arguments") {
+                            Some(Value::String(a)) => call.arguments.push_str(a),
+                            Some(Value::Object(_)) => call.arguments = f.get("arguments").unwrap().to_json(),
+                            _ => {}
+                        }
+                    }
+                    change.tools = true;
+                }
+            }
+        }
+        if let Some(f) = choice.get("finish_reason").and_then(Value::as_str) {
+            self.finish = Some(match f { "stop" | "eos" => Finish::Stop, "length" => Finish::Length, "tool_calls" | "function_call" => Finish::ToolCalls, other => Finish::Other(other.into()) });
+        }
+        change
+    }
+
+    /// Routes content into the answer or, between `<think>` and `</think>`, into the
+    /// reasoning, holding back a tail that may be half a tag.
+    fn split_think(&mut self, t: &str) -> (bool, bool) {
+        let mut s = core::mem::take(&mut self.held);
+        s.push_str(t);
+        let (mut text, mut thought) = (false, false);
+        loop {
+            let tag = if self.thinking { "</think>" } else { "<think>" };
+            if let Some(i) = s.find(tag) {
+                let (before, after) = (&s[..i], &s[i + tag.len()..]);
+                if self.thinking { self.message.reasoning.push_str(before); thought |= !before.is_empty(); } else { self.message.content.push_str(before); text |= !before.is_empty(); }
+                self.thinking = !self.thinking;
+                s = String::from(after);
+                continue;
+            }
+            // Keep back the longest tail that is a prefix of the tag.
+            let keep = (1..tag.len()).rev().find(|n| s.len() >= *n && s.is_char_boundary(s.len() - n) && tag.starts_with(&s[s.len() - n..])).unwrap_or(0);
+            let out = &s[..s.len() - keep];
+            if self.thinking { self.message.reasoning.push_str(out); thought |= !out.is_empty(); } else { self.message.content.push_str(out); text |= !out.is_empty(); }
+            self.held = String::from(&s[s.len() - keep..]);
+            break;
+        }
+        (text, thought)
+    }
+}
+
+fn short(s: &str) -> String { s.chars().take(160).collect() }
+
+/// Tool calls a model wrote into its text instead of the API's field: Hermes / Qwen
+/// `<tool_call>{"name":..,"arguments":{..}}</tool_call>` blocks. Returns the text
+/// without them, and the calls.
+pub fn text_tool_calls(content: &str) -> (String, Vec<ToolCall>) {
+    let mut calls = Vec::new();
+    let mut rest = content;
+    let mut text = String::new();
+    while let Some(i) = rest.find("<tool_call>") {
+        let after = &rest[i + "<tool_call>".len()..];
+        let Some(end) = after.find("</tool_call>") else { break };
+        let Ok(v) = json::parse(after[..end].trim()) else { break };
+        let name = v.str_of("name");
+        if name.is_empty() { break; }
+        let arguments = match v.get("arguments").or_else(|| v.get("parameters")) {
+            Some(Value::String(s)) => s.clone(),
+            Some(other) => other.to_json(),
+            None => "{}".into(),
+        };
+        text.push_str(&rest[..i]);
+        calls.push(ToolCall { id: String::new(), name: name.into(), arguments });
+        rest = &after[end + "</tool_call>".len()..];
+    }
+    text.push_str(rest);
+    (String::from(text.trim()), calls)
+}
+
+/// A model the server offers (`GET /v1/models`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelInfo { pub id: String, pub owned_by: String }
+
+pub fn parse_models(body: &str) -> Result<Vec<ModelInfo>, String> {
+    let v = json::parse(body.trim()).map_err(|_| String::from("The server's model list isn't JSON."))?;
+    // OpenAI: {"data":[{"id":..}]}; Ollama's own /api/tags: {"models":[{"name":..}]}.
+    let list = v.get("data").or_else(|| v.get("models")).and_then(Value::as_array).ok_or_else(|| String::from("The server sent no model list."))?;
+    Ok(list.iter().filter_map(|m| {
+        let id = m.get("id").or_else(|| m.get("name")).and_then(Value::as_str)?;
+        Some(ModelInfo { id: id.into(), owned_by: m.str_of("owned_by").into() })
+    }).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat::Sampling;
+    use alloc::vec;
+
+    fn run(events: &str, step: usize) -> Assembler {
+        let mut sse = Sse::new();
+        let mut a = Assembler::new();
+        for c in events.as_bytes().chunks(step) { sse.feed(c, |d| { a.event(d); }); }
+        sse.finish(|d| { a.event(d); });
+        a.end();
+        a
+    }
+
+    #[test]
+    fn request_body() {
+        let mut c = Chat::new();
+        c.model = "qwen3-8b".into();
+        c.system = "Be brief.".into();
+        c.messages.push(Message::new(Role::User, "Hi"));
+        c.sampling = Sampling { temperature: Some(0.7), max_tokens: Some(512), stop: vec!["###".into()], ..Sampling::default() };
+        let body = chat_request(&c, &[], true);
+        assert_eq!(body, r####"{"model":"qwen3-8b","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi"}],"stream":true,"stream_options":{"include_usage":true},"temperature":0.7,"max_tokens":512,"stop":["###"]}"####);
+    }
+
+    #[test]
+    fn streamed_text_any_split() {
+        let events = "data: {\"model\":\"m\",\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n: keepalive\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"<think>hm\"}}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"m</thi\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"nk>\\n\\nHello \"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"world\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":4}}\n\ndata: [DONE]\n\n";
+        for step in [1, 2, 3, 7, 64, 4096] {
+            let a = run(events, step);
+            assert_eq!(a.message.content, "Hello world", "step {step}");
+            assert_eq!(a.message.reasoning, "hmm");
+            assert_eq!(a.finish, Some(Finish::Stop));
+            assert_eq!(a.usage, Some(Usage { prompt: 9, completion: 4 }));
+            assert_eq!(a.model, "m");
+            assert!(a.error.is_none());
+        }
+    }
+
+    #[test]
+    fn streamed_tool_calls() {
+        let events = concat!(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"path\\\":\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"notes.md\\\"}\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_b\",\"function\":{\"name\":\"now\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n");
+        let a = run(events, 5);
+        assert_eq!(a.finish, Some(Finish::ToolCalls));
+        assert_eq!(a.message.tool_calls, vec![
+            ToolCall { id: "call_a".into(), name: "read_file".into(), arguments: "{\"path\":\"notes.md\"}".into() },
+            ToolCall { id: "call_b".into(), name: "now".into(), arguments: "{}".into() },
+        ]);
+    }
+
+    #[test]
+    fn tool_calls_written_as_text() {
+        let mut a = Assembler::new();
+        a.whole(r#"{"choices":[{"message":{"role":"assistant","content":"Let me look.\n<tool_call>\n{\"name\": \"list_folder\", \"arguments\": {\"path\": \"/\"}}\n</tool_call>"},"finish_reason":"stop"}]}"#);
+        assert_eq!(a.message.content, "Let me look.");
+        assert_eq!(a.message.tool_calls.len(), 1);
+        assert_eq!(a.message.tool_calls[0].name, "list_folder");
+        assert_eq!(a.message.tool_calls[0].arguments, r#"{"path":"/"}"#);
+        assert_eq!(a.message.tool_calls[0].id, "call_0");
+        assert_eq!(a.finish, Some(Finish::ToolCalls));
+    }
+
+    #[test]
+    fn errors_and_models() {
+        let mut a = Assembler::new();
+        a.whole(r#"{"error":{"message":"model 'x' not found","type":"invalid_request_error"}}"#);
+        assert_eq!(a.error.as_deref(), Some("model 'x' not found"));
+        let mut a = Assembler::new();
+        a.event("<html>");
+        assert!(a.error.is_some());
+        let m = parse_models(r#"{"object":"list","data":[{"id":"qwen3:8b","owned_by":"library"},{"id":"llama3.2"}]}"#).unwrap();
+        assert_eq!(m.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["qwen3:8b", "llama3.2"]);
+        assert_eq!(parse_models(r#"{"models":[{"name":"gemma3:4b"}]}"#).unwrap()[0].id, "gemma3:4b");
+    }
+}
