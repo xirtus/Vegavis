@@ -1,0 +1,13 @@
+[package]
+name = "vegavis-cli"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Vegavis on a host terminal: the same core as the SexOS app, over std::net. For development and protocol checks."
+
+[[bin]]
+name = "vegavis"
+path = "src/main.rs"
+
+[dependencies]
+vegavis-core = { path = "../vegavis-core" }

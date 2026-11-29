@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Tools the model may call, described the way the API takes them (a name, what it
+//! does, a JSON Schema for its arguments), each with how much it can change. Like
+//! Goose and Cline, nothing that writes, runs or reaches the network happens without
+//! the person's OK unless they said "always" for that tool in this chat.
+//!
+//! The program runs the tools (it holds the grants); this module only describes them,
+//! reads their arguments and does the pure ones ([`calculate`]).
+use crate::json::{self, obj, Value};
+use alloc::{format, string::String, vec::Vec};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Risk {
+    /// Reads nothing outside the chat (a clock, arithmetic).
+    Pure,
+    /// Reads the person's files or the web.
+    Read,
+    /// Writes files or changes settings.
+    Write,
+    /// Starts programs or commands.
+    Run,
+}
+
+impl Risk {
+    /// Whether a call needs the person's OK before it runs.
+    pub fn asks(self) -> bool { self >= Risk::Write }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolSpec {
+    pub name: &'static str,
+    /// The label the window shows ("Read a file").
+    pub label: &'static str,
+    pub description: &'static str,
+    /// JSON Schema of the arguments, as JSON text.
+    pub parameters: &'static str,
+    pub risk: Risk,
+}
+
+impl ToolSpec {
+    pub fn to_wire(&self) -> Value {
+        let params = json::parse(self.parameters).unwrap_or(Value::Object(Vec::new()));
+        obj([("type", "function".into()), ("function", obj([("name", self.name.into()), ("description", self.description.into()), ("parameters", params)]))])
+    }
+}
+
+/// Vegavis's own tools. MCP servers' tools join these in stage V4 (see docs/vegavis/PLAN.md).
+pub const BUILTIN: &[ToolSpec] = &[
+    ToolSpec {
+        name: "current_time", label: "Check the time",
+        description: "The current local date and time, and the day of the week.",
+        parameters: r#"{"type":"object","properties":{}}"#, risk: Risk::Pure,
+    },
+    ToolSpec {
+        name: "calculate", label: "Calculate",
+        description: "Evaluates an arithmetic expression exactly as written: + - * / % ^, parentheses, and the functions sqrt, abs, ln, log10, sin, cos, tan, round, floor, ceil and the constants pi and e.",
+        parameters: r#"{"type":"object","properties":{"expression":{"type":"string","description":"For example (3.5 + 2) * 4 ^ 2"}},"required":["expression"]}"#, risk: Risk::Pure,
+    },
+    ToolSpec {
+        name: "list_folder", label: "List a folder",
+        description: "Lists the files and folders in a folder of Vegavis's own space, or in a folder the person opened for this chat. Paths are relative to that folder; \"\" is its top.",
+        parameters: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#, risk: Risk::Read,
+    },
+    ToolSpec {
+        name: "read_file", label: "Read a file",
+        description: "Reads a text file (up to 64 KB) from Vegavis's own space or a folder the person opened for this chat.",
+        parameters: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#, risk: Risk::Read,
+    },
+    ToolSpec {
+        name: "write_file", label: "Write a file",
+        description: "Writes text to a file in Vegavis's own space or a folder the person opened, replacing it if it exists. The person is asked first.",
+        parameters: r#"{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}"#, risk: Risk::Write,
+    },
+    ToolSpec {
+        name: "open_program", label: "Open a program",
+        description: "Opens a SexOS program by name (for example quil, loom, kaleidoscope, abacus), optionally with a file or address. The person is asked first.",
+        parameters: r#"{"type":"object","properties":{"name":{"type":"string"},"argument":{"type":"string"}},"required":["name"]}"#, risk: Risk::Run,
+    },
+];
+
+pub fn find(name: &str) -> Option<&'static ToolSpec> { BUILTIN.iter().find(|t| t.name == name) }
+
+/// The tools a new chat starts with.
+pub fn default_set() -> Vec<String> { BUILTIN.iter().map(|t| String::from(t.name)).collect() }
+
+/// The arguments of a call as an object (an empty one when the model wrote none).
+pub fn arguments(text: &str) -> Result<Value, String> {
+    let t = text.trim();
+    if t.is_empty() { return Ok(Value::Object(Vec::new())); }
+    match json::parse(t) {
+        Ok(v @ Value::Object(_)) => Ok(v),
+        Ok(_) => Err("The arguments must be a JSON object.".into()),
+        Err(e) => Err(format!("The arguments aren't valid JSON ({} at byte {}).", e.what, e.at)),
+    }
+}
+
+/// A relative path inside a tool's folder, cleaned: no `..`, no absolute paths, no
+/// empty parts. Err when it tries to leave the folder.
+pub fn safe_path(path: &str) -> Result<String, String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for p in path.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => return Err("Paths can't go above the chat's folder.".into()),
+            p if p.starts_with('@') => return Err("Use a path inside the chat's folder.".into()),
+            p => parts.push(p),
+        }
+    }
+    Ok(parts.join("/"))
+}
+
+/// Exact-as-written arithmetic for the `calculate` tool.
+pub fn calculate(expr: &str) -> Result<f64, String> {
+    let mut p = Calc { s: expr.as_bytes(), i: 0, depth: 0 };
+    let v = p.sum()?;
+    p.ws();
+    if p.i != p.s.len() { return Err(format!("Unexpected '{}' at {}.", p.s[p.i] as char, p.i + 1)); }
+    if !v.is_finite() { return Err("The result isn't a finite number.".into()); }
+    Ok(v)
+}
+
+/// The number as a person writes it: no trailing zeros, up to 12 significant digits.
+pub fn format_number(v: f64) -> String {
+    if v == (v as i64) as f64 && v.abs() < 1e15 { return format!("{}", v as i64); }
+    let s = format!("{:.12}", v);
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    String::from(s)
+}
+
+struct Calc<'a> { s: &'a [u8], i: usize, depth: usize }
+
+impl Calc<'_> {
+    fn ws(&mut self) { while self.i < self.s.len() && self.s[self.i].is_ascii_whitespace() { self.i += 1; } }
+    fn peek(&mut self) -> Option<u8> { self.ws(); self.s.get(self.i).copied() }
+    fn sum(&mut self) -> Result<f64, String> {
+        let mut v = self.product()?;
+        while let Some(c @ (b'+' | b'-')) = self.peek() { self.i += 1; let r = self.product()?; v = if c == b'+' { v + r } else { v - r }; }
+        Ok(v)
+    }
+    fn product(&mut self) -> Result<f64, String> {
+        let mut v = self.unary()?;
+        while let Some(c @ (b'*' | b'/' | b'%' | b'\xC3')) = self.peek() {
+            // "×" is C3 97 in UTF-8.
+            if c == b'\xC3' { if self.s.get(self.i + 1) == Some(&0x97) { self.i += 1; } else { break; } }
+            self.i += 1;
+            let r = self.unary()?;
+            v = match c {
+                b'/' => { if r == 0.0 { return Err("Division by zero.".into()); } v / r }
+                b'%' => { if r == 0.0 { return Err("Division by zero.".into()); } v % r }
+                _ => v * r,
+            };
+        }
+        Ok(v)
+    }
+    fn power(&mut self) -> Result<f64, String> {
+        let base = self.atom()?;
+        // Right-associative, and the exponent may carry its own sign: 2^-1.
+        if self.peek() == Some(b'^') { self.i += 1; let e = self.unary()?; return Ok(libm_pow(base, e)); }
+        Ok(base)
+    }
+    fn unary(&mut self) -> Result<f64, String> {
+        match self.peek() {
+            // Below ^, as in mathematics: -2^2 is -4.
+            Some(b'-') => { self.i += 1; Ok(-self.unary()?) }
+            Some(b'+') => { self.i += 1; self.unary() }
+            _ => self.power(),
+        }
+    }
+    fn atom(&mut self) -> Result<f64, String> {
+        match self.peek() {
+            Some(b'(') => {
+                self.depth += 1;
+                if self.depth > 64 { return Err("Too many parentheses.".into()); }
+                self.i += 1;
+                let v = self.sum()?;
+                if self.peek() != Some(b')') { return Err("A parenthesis isn't closed.".into()); }
+                self.i += 1;
+                self.depth -= 1;
+                Ok(v)
+            }
+            Some(c) if c.is_ascii_digit() || c == b'.' => {
+                let start = self.i;
+                while self.i < self.s.len() && (self.s[self.i].is_ascii_digit() || matches!(self.s[self.i], b'.' | b'_' | b',')) { self.i += 1; }
+                if self.i < self.s.len() && matches!(self.s[self.i], b'e' | b'E') && self.s.get(self.i + 1).is_some_and(|c| c.is_ascii_digit() || *c == b'-' || *c == b'+') {
+                    self.i += 2;
+                    while self.i < self.s.len() && self.s[self.i].is_ascii_digit() { self.i += 1; }
+                }
+                let text: String = core::str::from_utf8(&self.s[start..self.i]).unwrap_or("").chars().filter(|c| *c != '_' && *c != ',').collect();
+                text.parse().map_err(|_| format!("'{text}' isn't a number."))
+            }
+            Some(c) if c.is_ascii_alphabetic() => {
+                let start = self.i;
+                while self.i < self.s.len() && (self.s[self.i].is_ascii_alphanumeric()) { self.i += 1; }
+                let name = core::str::from_utf8(&self.s[start..self.i]).unwrap_or("").to_ascii_lowercase();
+                match name.as_str() {
+                    "pi" => return Ok(core::f64::consts::PI),
+                    "e" => return Ok(core::f64::consts::E),
+                    _ => {}
+                }
+                if self.peek() != Some(b'(') { return Err(format!("Unknown name '{name}'.")); }
+                let x = self.atom()?;
+                Ok(match name.as_str() {
+                    "sqrt" => { if x < 0.0 { return Err("Square root of a negative number.".into()); } sqrt(x) }
+                    "abs" => if x < 0.0 { -x } else { x },
+                    "round" => floor(x + 0.5),
+                    "floor" => floor(x),
+                    "ceil" => -floor(-x),
+                    "ln" => { if x <= 0.0 { return Err("ln needs a positive number.".into()); } ln(x) }
+                    "log10" | "log" => { if x <= 0.0 { return Err("log needs a positive number.".into()); } ln(x) / core::f64::consts::LN_10 }
+                    "sin" => sin(x),
+                    "cos" => sin(x + core::f64::consts::FRAC_PI_2),
+                    "tan" => sin(x) / sin(x + core::f64::consts::FRAC_PI_2),
+                    _ => return Err(format!("Unknown function '{name}'.")),
+                })
+            }
+            Some(c) => Err(format!("Unexpected '{}'.", c as char)),
+            None => Err("The expression ended early.".into()),
+        }
+    }
+}
+
+// core has no float maths without std: small, exact-enough versions for a calculator.
+fn floor(x: f64) -> f64 { let t = x as i64 as f64; if t > x { t - 1.0 } else { t } }
+fn sqrt(x: f64) -> f64 {
+    if x == 0.0 { return 0.0; }
+    let mut g = if x > 1.0 { x / 2.0 } else { 1.0 };
+    for _ in 0..80 { g = 0.5 * (g + x / g); }
+    g
+}
+fn ln(x: f64) -> f64 {
+    // x = m * 2^k with m in [1, 2): ln x = k ln 2 + 2 atanh((m-1)/(m+1)).
+    let bits = x.to_bits();
+    let k = ((bits >> 52) & 0x7FF) as i64 - 1023;
+    let m = f64::from_bits((bits & ((1u64 << 52) - 1)) | (1023u64 << 52));
+    let y = (m - 1.0) / (m + 1.0);
+    let (mut term, mut sum, y2) = (y, 0.0, y * y);
+    let mut n = 1.0;
+    for _ in 0..60 { sum += term / n; term *= y2; n += 2.0; }
+    k as f64 * core::f64::consts::LN_2 + 2.0 * sum
+}
+fn exp(x: f64) -> f64 {
+    let k = floor(x / core::f64::consts::LN_2 + 0.5);
+    let r = x - k * core::f64::consts::LN_2;
+    let (mut term, mut sum) = (1.0, 1.0);
+    for n in 1..30 { term *= r / n as f64; sum += term; }
+    if k > 1023.0 { return f64::INFINITY; }
+    if k < -1074.0 { return 0.0; }
+    let mut v = sum;
+    let mut kk = k as i64;
+    while kk > 0 { v *= 2.0; kk -= 1; }
+    while kk < 0 { v /= 2.0; kk += 1; }
+    v
+}
+fn libm_pow(b: f64, e: f64) -> f64 {
+    if e == (e as i64) as f64 && e.abs() < 1024.0 {
+        let (mut r, mut base, mut n) = (1.0, b, (e as i64).unsigned_abs());
+        while n > 0 { if n & 1 == 1 { r *= base; } base *= base; n >>= 1; }
+        return if e < 0.0 { 1.0 / r } else { r };
+    }
+    if b < 0.0 { return f64::NAN; }
+    if b == 0.0 { return 0.0; }
+    exp(e * ln(b))
+}
+fn sin(x: f64) -> f64 {
+    let tau = 2.0 * core::f64::consts::PI;
+    let mut r = x - tau * floor(x / tau + 0.5);
+    let pi = core::f64::consts::PI;
+    if r > pi / 2.0 { r = pi - r; } else if r < -pi / 2.0 { r = -pi - r; }
+    let (mut term, mut sum, r2) = (r, r, r * r);
+    for n in 1..20 { term *= -r2 / ((2 * n) as f64 * (2 * n + 1) as f64); sum += term; }
+    sum
+}
+
+/// What the tool panel shows for a call: its label and its arguments in short.
+pub fn describe(name: &str, args: &str) -> String {
+    let label = find(name).map(|t| t.label).unwrap_or(name);
+    let a = arguments(args).ok();
+    let detail = a.as_ref().and_then(|v| match v { Value::Object(o) => o.first().map(|(_, v)| match v { Value::String(s) => s.clone(), other => other.to_json() }), _ => None });
+    match detail { Some(d) if !d.is_empty() => format!("{label}: {}", d.chars().take(80).collect::<String>()), _ => String::from(label) }
+}
+
+/// The schema list a request carries for the chat's enabled tools.
+pub fn specs_for(names: &[String]) -> Vec<ToolSpec> { names.iter().filter_map(|n| find(n)).cloned().collect() }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: f64, b: f64) -> bool { (a - b).abs() < 1e-9 * b.abs().max(1.0) }
+
+    #[test]
+    fn arithmetic() {
+        assert_eq!(calculate("(3.5 + 2) * 4 ^ 2").unwrap(), 88.0);
+        assert_eq!(calculate("2^3^2").unwrap(), 512.0);
+        assert_eq!(calculate("-2^2").unwrap(), -4.0);
+        assert_eq!(calculate("2^-1").unwrap(), 0.5);
+        assert_eq!(calculate("1,000 * 3 × 2").unwrap(), 6000.0);
+        assert_eq!(calculate("7 % 3").unwrap(), 1.0);
+        assert!(close(calculate("sqrt(2)").unwrap(), core::f64::consts::SQRT_2));
+        assert!(close(calculate("ln(e)").unwrap(), 1.0));
+        assert!(close(calculate("log10(1000)").unwrap(), 3.0));
+        assert!(close(calculate("sin(pi/6)").unwrap(), 0.5));
+        assert!(close(calculate("cos(pi)").unwrap(), -1.0));
+        assert!(close(calculate("2^0.5").unwrap(), core::f64::consts::SQRT_2));
+        assert!(close(calculate("1.5e3 / 3").unwrap(), 500.0));
+        assert_eq!(calculate("round(2.5) + floor(-1.5) + ceil(1.2)").unwrap(), 3.0 - 2.0 + 2.0);
+        for bad in ["1/0", "(1+2", "2 +", "foo(1)", "sqrt(-1)", "1 2"] { assert!(calculate(bad).is_err(), "{bad}"); }
+        assert_eq!(format_number(88.0), "88");
+        assert_eq!(format_number(0.1 + 0.2), "0.3");
+    }
+
+    #[test]
+    fn paths_and_args() {
+        assert_eq!(safe_path("./notes//todo.md").unwrap(), "notes/todo.md");
+        assert!(safe_path("../secret").is_err());
+        assert!(safe_path("a/../../b").is_err());
+        assert_eq!(safe_path("/abs/x").unwrap(), "abs/x");
+        assert!(arguments("[1]").is_err());
+        assert_eq!(arguments("").unwrap(), Value::Object(Vec::new()));
+        assert_eq!(describe("read_file", r#"{"path":"notes.md"}"#), "Read a file: notes.md");
+        assert!(Risk::Write.asks() && Risk::Run.asks() && !Risk::Read.asks());
+    }
+
+    #[test]
+    fn schemas_are_json() {
+        for t in BUILTIN { assert!(json::parse(t.parameters).is_ok(), "{}", t.name); }
+        assert!(BUILTIN[0].to_wire().to_json().starts_with(r#"{"type":"function","function":{"name":"current_time""#));
+    }
+}

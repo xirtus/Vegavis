@@ -1,0 +1,9 @@
+[package]
+name = "vegavis-core"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Vegavis, the SexOS assistant: chats, an OpenAI-compatible streaming client (Zebra, or any server), tool calls and the agent loop, chat files. no_std + alloc, no dependencies."
+
+[lib]
+path = "src/lib.rs"
