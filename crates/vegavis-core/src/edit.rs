@@ -33,12 +33,17 @@ pub struct DiffLine {
     pub line: usize,
 }
 
+/// A line without its terminator, for display.
+fn shown(t: &str) -> String { t.trim_end_matches('\n').trim_end_matches('\r').into() }
+
 /// The lines that changed from `old` to `new` (a longest-common-subsequence diff).
 /// Very large texts fall back to "all removed, all added" past `MAX_CELLS` work.
 pub fn diff(old: &str, new: &str) -> Vec<DiffLine> {
     const MAX_CELLS: usize = 4_000_000;
-    let a: Vec<&str> = old.lines().collect();
-    let b: Vec<&str> = new.lines().collect();
+    // Lines keep their terminators for comparing, so a newline-only change (CRLF to
+    // LF, a final newline added or taken away) still shows as a changed line.
+    let a: Vec<&str> = old.split_inclusive('\n').collect();
+    let b: Vec<&str> = new.split_inclusive('\n').collect();
     // Common head and tail first: an edit usually touches a few lines in the middle.
     let mut head = 0;
     while head < a.len() && head < b.len() && a[head] == b[head] { head += 1; }
@@ -46,11 +51,11 @@ pub fn diff(old: &str, new: &str) -> Vec<DiffLine> {
     while tail < a.len() - head && tail < b.len() - head && a[a.len() - 1 - tail] == b[b.len() - 1 - tail] { tail += 1; }
     let (am, bm) = (&a[head..a.len() - tail], &b[head..b.len() - tail]);
     let mut out: Vec<DiffLine> = Vec::new();
-    for (i, t) in a[..head].iter().enumerate() { out.push(DiffLine { change: Change::Same, text: (*t).into(), line: i + 1 }); }
+    for (i, t) in a[..head].iter().enumerate() { out.push(DiffLine { change: Change::Same, text: shown(t), line: i + 1 }); }
     let (n, m) = (am.len(), bm.len());
     if n.saturating_mul(m) > MAX_CELLS {
-        for (i, t) in am.iter().enumerate() { out.push(DiffLine { change: Change::Removed, text: (*t).into(), line: head + i + 1 }); }
-        for (j, t) in bm.iter().enumerate() { out.push(DiffLine { change: Change::Added, text: (*t).into(), line: head + j + 1 }); }
+        for (i, t) in am.iter().enumerate() { out.push(DiffLine { change: Change::Removed, text: shown(t), line: head + i + 1 }); }
+        for (j, t) in bm.iter().enumerate() { out.push(DiffLine { change: Change::Added, text: shown(t), line: head + j + 1 }); }
     } else {
         // lcs[i][j]: common lines of am[i..] and bm[j..].
         let w = m + 1;
@@ -63,19 +68,19 @@ pub fn diff(old: &str, new: &str) -> Vec<DiffLine> {
         let (mut i, mut j) = (0, 0);
         while i < n || j < m {
             if i < n && j < m && am[i] == bm[j] {
-                out.push(DiffLine { change: Change::Same, text: am[i].into(), line: head + i + 1 });
+                out.push(DiffLine { change: Change::Same, text: shown(am[i]), line: head + i + 1 });
                 i += 1; j += 1;
             } else if i < n && (j == m || lcs[(i + 1) * w + j] >= lcs[i * w + j + 1]) {
                 // Removed lines before added ones, as diffs are read.
-                out.push(DiffLine { change: Change::Removed, text: am[i].into(), line: head + i + 1 });
+                out.push(DiffLine { change: Change::Removed, text: shown(am[i]), line: head + i + 1 });
                 i += 1;
             } else {
-                out.push(DiffLine { change: Change::Added, text: bm[j].into(), line: head + j + 1 });
+                out.push(DiffLine { change: Change::Added, text: shown(bm[j]), line: head + j + 1 });
                 j += 1;
             }
         }
     }
-    for k in 0..tail { out.push(DiffLine { change: Change::Same, text: a[a.len() - tail + k].into(), line: a.len() - tail + k + 1 }); }
+    for k in 0..tail { out.push(DiffLine { change: Change::Same, text: shown(a[a.len() - tail + k]), line: a.len() - tail + k + 1 }); }
     out
 }
 
@@ -150,6 +155,14 @@ pub fn skip_folder(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn newline_only_changes_show() {
+        assert_eq!(counts(&diff("a\nb", "a\nb\n")), (1, 1));
+        assert_eq!(counts(&diff("a\r\nb\r\n", "a\nb\n")), (2, 2));
+        assert_eq!(counts(&diff("a\nb\n", "a\nb\n")), (0, 0));
+        assert!(diff("a\r\n", "a\n").iter().all(|l| l.text == "a"));
+    }
 
     #[test]
     fn edits_are_exact_and_unique() {

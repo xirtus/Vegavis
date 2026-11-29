@@ -109,6 +109,8 @@ fn search_dir(dir: &std::path::Path, pattern: &str, out: &mut Vec<String>, files
         if t.is_symlink() { continue; }
         if t.is_dir() { if !edit::skip_folder(&name) { search_dir(&e.path(), pattern, out, files); } continue; }
         *files += 1;
+        // Big files (databases, model weights) are skipped before they are read.
+        if e.metadata().map_or(true, |m| m.len() > 1 << 20) { continue; }
         let Ok(bytes) = std::fs::read(e.path()) else { continue };
         if bytes.len() > 1 << 20 || bytes.contains(&0) { continue; }
         let text = String::from_utf8_lossy(&bytes);
