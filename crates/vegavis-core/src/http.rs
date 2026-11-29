@@ -60,6 +60,12 @@ impl Endpoint {
 
     /// A request with its own Accept and extra headers (MCP's `Mcp-Session-Id`).
     pub fn request_with(&self, method: &str, path: &str, body: Option<&str>, key: Option<&str>, accept: &str, extra: &[(&str, &str)]) -> Vec<u8> {
+        self.request_bytes(method, path, body.map(str::as_bytes), key, accept, extra)
+    }
+
+    /// The same with a body of any bytes (an upload); JSON unless `extra` names a
+    /// Content-Type.
+    pub fn request_bytes(&self, method: &str, path: &str, body: Option<&[u8]>, key: Option<&str>, accept: &str, extra: &[(&str, &str)]) -> Vec<u8> {
         let mut h = format!("{method} {}{path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Vegavis/0.1 (SexOS)\r\nConnection: close\r\nAccept: {accept}\r\n", self.base, self.host_header());
         for (k, v) in extra { if !v.contains(['\r', '\n']) { h.push_str(&format!("{k}: {v}\r\n")); } }
         if let Some(k) = key.filter(|k| !k.is_empty()) { h.push_str(&format!("Authorization: Bearer {k}\r\n")); }
@@ -69,7 +75,7 @@ impl Endpoint {
                 if !extra.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) { h.push_str("Content-Type: application/json\r\n"); }
                 h.push_str(&format!("Content-Length: {}\r\n\r\n", b.len()));
                 out = h.into_bytes();
-                out.extend_from_slice(b.as_bytes());
+                out.extend_from_slice(b);
             }
             None => { h.push_str("\r\n"); out = h.into_bytes(); }
         }

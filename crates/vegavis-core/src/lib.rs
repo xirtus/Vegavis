@@ -20,6 +20,7 @@
 //! - [`lugosi`]: the Lugosi fleet control plane: its tools, and model servers on the mesh.
 //! - [`vault`]: secrets the model can use (`{{secret NAME}}`) but never read.
 //! - [`web`]: fetching pages, readable text from HTML, search results.
+//! - [`voice`]: speech to text and back through the OpenAI audio API; WAV in and out.
 //! - [`hub`]: GGUF models on Hugging Face: search, quantizations, whether they fit.
 //! - [`file`]: `.vegavis` chat files, foreign chat exports, Markdown export.
 //!
@@ -50,4 +51,5 @@ pub mod skills;
 pub mod soul;
 pub mod tools;
 pub mod vault;
+pub mod voice;
 pub mod web;

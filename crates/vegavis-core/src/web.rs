@@ -20,6 +20,11 @@ pub fn fetch<C: Connector>(connector: &mut C, url: &str) -> Result<Page, String>
 
 /// Any request (`http_request`): GETs and HEADs follow redirects; other methods don't.
 pub fn request<C: Connector>(connector: &mut C, method: &str, url: &str, headers: &[(&str, &str)], body: Option<&str>) -> Result<Page, String> {
+    send(connector, method, url, headers, body.map(str::as_bytes))
+}
+
+/// [`request`] with a body of any bytes (an audio upload).
+pub fn send<C: Connector>(connector: &mut C, method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<Page, String> {
     let method = if method.trim().is_empty() { String::from("GET") } else { method.trim().to_ascii_uppercase() };
     if !method.bytes().all(|b| b.is_ascii_uppercase()) { return Err(format!("{method} isn't an HTTP method.")); }
     let follow = method == "GET" || method == "HEAD";
@@ -32,7 +37,7 @@ pub fn request<C: Connector>(connector: &mut C, method: &str, url: &str, headers
         let mut t = connector.connect(&e)?;
         let mut e2 = e.clone();
         if e2.base.is_empty() { e2.base = "/".into(); }
-        t.write_all(&e2.request_with(&method, "", body, None, accept, &extra))?;
+        t.write_all(&e2.request_bytes(&method, "", body, None, accept, &extra))?;
         let mut r = Response::new();
         let (mut buf, mut body) = (alloc::vec![0u8; 16 * 1024], Vec::new());
         loop {
