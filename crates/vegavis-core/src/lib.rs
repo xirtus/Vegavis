@@ -13,6 +13,7 @@
 //! - [`edit`] and [`checkpoint`]: project work: exact edits, line diffs, text search,
 //!   and rolling an answer's file changes back.
 //! - [`soul`]: SOUL.md, IDENTITY.md, USER.md, INSTRUCTIONS.md and MEMORY.md, Muse-style.
+//! - [`routine`]: standing goals that run on a schedule.
 //! - [`skills`]: SKILL.md skills (the Agent Skills format) for the model to load.
 //! - [`mcp`]: a Model Context Protocol client (Streamable HTTP) for tool servers.
 //! - [`file`]: `.vegavis` chat files, foreign chat exports, Markdown export.
@@ -36,6 +37,7 @@ pub mod json;
 pub mod mcp;
 pub mod openai;
 pub mod provider;
+pub mod routine;
 pub mod skills;
 pub mod soul;
 pub mod tools;

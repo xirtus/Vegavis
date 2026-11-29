@@ -129,6 +129,26 @@ pub const BUILTIN: &[ToolSpec] = &[
         parameters: r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}"#, risk: Risk::Own,
     },
     ToolSpec {
+        name: "create_routine", label: "Make a routine",
+        description: "Makes a standing goal you work on by yourself on a schedule, in its own chat: checking, watching, summarizing, reminding. Use it when the person asks for something repeated or ongoing (\"every morning\", \"tell me when\").",
+        parameters: r#"{"type":"object","properties":{"title":{"type":"string","description":"A short name"},"task":{"type":"string","description":"What to do each time, with everything needed to do it"},"every":{"type":"string","description":"\"every 30 minutes\", \"every 6 hours\", \"daily at 08:00\""}},"required":["title","task","every"]}"#, risk: Risk::Write,
+    },
+    ToolSpec {
+        name: "list_routines", label: "List routines",
+        description: "The routines (standing goals) there are, how often they run and whether they are on.",
+        parameters: r#"{"type":"object","properties":{}}"#, risk: Risk::Read,
+    },
+    ToolSpec {
+        name: "cancel_routine", label: "Stop a routine",
+        description: "Deletes the routine with this title, when its goal is met or the person asks.",
+        parameters: r#"{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}"#, risk: Risk::Write,
+    },
+    ToolSpec {
+        name: "notify", label: "Notify",
+        description: "Shows the person a notification now (through Bell). Use it in routines when something needs their attention; keep it to one line and a short body.",
+        parameters: r#"{"type":"object","properties":{"title":{"type":"string"},"text":{"type":"string"}},"required":["title"]}"#, risk: Risk::Own,
+    },
+    ToolSpec {
         name: "open_program", label: "Open a program",
         description: "Opens a SexOS program by name (for example quil, loom, kaleidoscope, abacus), optionally with a file or address. The person is asked first.",
         parameters: r#"{"type":"object","properties":{"name":{"type":"string"},"argument":{"type":"string"}},"required":["name"]}"#, risk: Risk::Run,
