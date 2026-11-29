@@ -30,6 +30,7 @@ pub fn save(chat: &Chat) -> String {
     if let Some(v) = s.min_p { so.push(("min_p".into(), v.into())); }
     if let Some(v) = s.repeat_penalty { so.push(("repeat_penalty".into(), v.into())); }
     if let Some(v) = s.seed { so.push(("seed".into(), v.into())); }
+    if !s.effort.is_empty() { so.push(("effort".into(), s.effort.as_str().into())); }
     if !s.stop.is_empty() { so.push(("stop".into(), Value::Array(s.stop.iter().map(|x| x.as_str().into()).collect()))); }
     o.push(("sampling".into(), Value::Object(so)));
     o.push(("messages".into(), Value::Array(chat.messages.iter().map(Message::to_file).collect())));
@@ -76,6 +77,7 @@ fn sampling(v: &Value) -> Sampling {
     Sampling {
         temperature: f("temperature"), top_p: f("top_p"), max_tokens: u("max_tokens").map(|x| x as u32),
         top_k: u("top_k").map(|x| x as u32), min_p: f("min_p"), repeat_penalty: f("repeat_penalty"), seed: u("seed"),
+        effort: v.str_of("effort").into(),
         stop: v.get("stop").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
     }
 }

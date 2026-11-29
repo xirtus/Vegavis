@@ -122,7 +122,14 @@ pub struct Sampling {
     pub min_p: Option<f32>,
     pub repeat_penalty: Option<f32>,
     pub seed: Option<u64>,
+    /// How hard a thinking model works before answering: `low`, `medium`, `high` or
+    /// `max` (sent as `reasoning_effort` / Anthropic's `output_config.effort`); empty
+    /// leaves it to the server.
+    pub effort: String,
 }
+
+/// The effort levels a chat can pick.
+pub const EFFORTS: [&str; 4] = ["low", "medium", "high", "max"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chat {

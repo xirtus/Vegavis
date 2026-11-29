@@ -31,6 +31,7 @@ pub fn request(chat: &Chat, tools: &[ToolSpec], extra: &[Tool], stream: bool) ->
     if !system.is_empty() { o.push(("system".into(), system.join("\n\n").as_str().into())); }
     o.push(("messages".into(), Value::Array(messages(&chat.messages))));
     if stream { o.push(("stream".into(), true.into())); }
+    if !chat.sampling.effort.is_empty() { o.push(("output_config".into(), obj([("effort", chat.sampling.effort.as_str().into())]))); }
     if !chat.sampling.stop.is_empty() { o.push(("stop_sequences".into(), Value::Array(chat.sampling.stop.iter().map(|x| x.as_str().into()).collect()))); }
     let wire: Vec<Value> = tools.iter().map(ToolSpec::to_wire).chain(extra.iter().map(Tool::to_wire)).collect();
     if !wire.is_empty() { o.push(("tools".into(), Value::Array(wire.iter().map(tool).collect()))); }
@@ -275,7 +276,11 @@ mod tests {
         let body = request(&c, &crate::tools::BUILTIN[..1], &[], true);
         let v = json::parse(&body).unwrap();
         assert_eq!(v.get("max_tokens").and_then(Value::as_u64), Some(MIN_MAX_TOKENS as u64));
-        assert!(v.get("temperature").is_none());
+        assert!(v.get("temperature").is_none() && v.get("output_config").is_none());
+        let mut c2 = c.clone();
+        c2.sampling.effort = "max".into();
+        let v2 = crate::json::parse(&request(&c2, &[], &[], true)).unwrap();
+        assert_eq!(v2.get("output_config").map(|o| o.str_of("effort")), Some("max"));
         assert!(v.str_of("system").starts_with("You are Vegavis"));
         let m = v.get("messages").and_then(Value::as_array).unwrap();
         assert_eq!(m.len(), 3, "user, assistant, then tool result joined with the next question");

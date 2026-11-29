@@ -51,6 +51,62 @@ pub fn request<C: Connector>(connector: &mut C, method: &str, url: &str, headers
     Err("Too many redirects.".into())
 }
 
+/// What a download's sink is told: the bytes that arrived, and how far along it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Progress { pub done: u64, pub total: Option<u64> }
+
+/// Streams `url` to `sink` without holding it in memory, following redirects (Hugging
+/// Face sends downloads on to its file servers). With `from > 0` it asks for the rest
+/// only (`Range`); the answer says where the bytes start: `from` when the server
+/// resumed, 0 when it sent the whole file again (the program then starts the file over).
+/// The sink can stop it ([`Flow::Stop`](crate::backend::Flow)).
+pub fn download<C: Connector>(connector: &mut C, url: &str, from: u64, sink: &mut dyn FnMut(&[u8], Progress) -> crate::backend::Flow) -> Result<u64, String> {
+    use crate::backend::Flow;
+    let mut url = String::from(url.trim());
+    let range = format!("bytes={from}-");
+    for _ in 0..8 {
+        let e = Endpoint::parse(&url).filter(|_| url.starts_with("http")).ok_or_else(|| format!("{url} isn't a web address."))?;
+        let mut t = connector.connect(&e)?;
+        let mut e2 = e.clone();
+        if e2.base.is_empty() { e2.base = "/".into(); }
+        let extra: Vec<(&str, &str)> = if from > 0 { alloc::vec![("Range", range.as_str())] } else { Vec::new() };
+        t.write_all(&e2.request_with("GET", "", None, None, "*/*", &extra))?;
+        let mut r = Response::new();
+        let (mut buf, mut body) = (alloc::vec![0u8; 64 * 1024], Vec::new());
+        let mut start = None;
+        let mut progress = Progress { done: 0, total: None };
+        loop {
+            let n = t.read(&mut buf)?;
+            if n == 0 { break; }
+            r.feed(&buf[..n], &mut body).map_err(|e| format!("The answer from {url} is malformed ({e:?})."))?;
+            if !r.has_head() { continue; }
+            if (300..400).contains(&r.status) && r.header("location").is_some() { break; }
+            if r.status != 200 && r.status != 206 { return Err(format!("{url} answered {}.", r.status)); }
+            if start.is_none() {
+                let s = if r.status == 206 { from } else { 0 };
+                let len = r.header("content-length").and_then(|l| l.trim().parse::<u64>().ok());
+                progress = Progress { done: s, total: len.map(|l| l + s) };
+                start = Some(s);
+            }
+            if !body.is_empty() {
+                progress.done += body.len() as u64;
+                if sink(&body, progress) == Flow::Stop { return Err("Download stopped.".into()); }
+                body.clear();
+            }
+            if r.is_done() { break; }
+        }
+        if !r.has_head() { return Err(format!("{url} closed the connection without answering.")); }
+        if (300..400).contains(&r.status) {
+            if let Some(loc) = r.header("location") { url = join(&url, loc); continue; }
+        }
+        if let Some(total) = progress.total {
+            if progress.done < total { return Err(format!("The download was cut off at {} of {} bytes; try again to resume.", progress.done, total)); }
+        }
+        return Ok(start.unwrap_or(0));
+    }
+    Err("Too many redirects.".into())
+}
+
 /// `href` against the page at `base`.
 pub fn join(base: &str, href: &str) -> String {
     let href = href.trim();
@@ -284,5 +340,44 @@ mod tests {
         assert_eq!(h.len(), 2);
         assert_eq!(h[0], Hit { title: "Rust Programming Language".into(), url: "https://www.rust-lang.org/".into(), snippet: "A language empowering everyone.".into() });
         assert_eq!((h[1].url.as_str(), h[1].snippet.as_str()), ("https://example.com/", "Plain."));
+    }
+
+    #[test]
+    fn downloads_in_pieces_and_resumes() {
+        use crate::backend::{Flow, Transport};
+        use alloc::{boxed::Box, rc::Rc, vec};
+        use core::cell::RefCell;
+        struct Conn { answer: Vec<u8>, at: usize }
+        impl Transport for Conn {
+            fn write_all(&mut self, _: &[u8]) -> Result<(), String> { Ok(()) }
+            fn read(&mut self, out: &mut [u8]) -> Result<usize, String> {
+                let n = (self.answer.len() - self.at).min(5).min(out.len());
+                out[..n].copy_from_slice(&self.answer[self.at..self.at + n]);
+                self.at += n;
+                Ok(n)
+            }
+        }
+        struct Server(Rc<RefCell<Vec<Vec<u8>>>>, Rc<RefCell<Vec<String>>>);
+        impl Connector for Server {
+            fn connect(&mut self, e: &Endpoint) -> Result<Box<dyn Transport>, String> {
+                self.1.borrow_mut().push(e.url());
+                Ok(Box::new(Conn { answer: self.0.borrow_mut().remove(0), at: 0 }))
+            }
+        }
+        let answers = vec![
+            b"HTTP/1.1 302 Found\r\nLocation: https://cdn.example/f.gguf\r\nContent-Length: 0\r\n\r\n".to_vec(),
+            b"HTTP/1.1 206 Partial Content\r\nContent-Length: 6\r\n\r\nworld!".to_vec(),
+        ];
+        let hosts = Rc::new(RefCell::new(Vec::new()));
+        let mut server = Server(Rc::new(RefCell::new(answers)), hosts.clone());
+        let mut got = Vec::new();
+        let mut last = Progress { done: 0, total: None };
+        let start = download(&mut server, "https://huggingface.co/a/b/resolve/main/f.gguf", 6, &mut |b, p| { got.extend_from_slice(b); last = p; Flow::More }).unwrap();
+        assert_eq!((start, got.as_slice(), last), (6, &b"world!"[..], Progress { done: 12, total: Some(12) }));
+        assert!(hosts.borrow()[1].contains("cdn.example"));
+        // A server that ignores Range sends it all: start over at 0; a short body is an error.
+        let mut server = Server(Rc::new(RefCell::new(vec![b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\nhello".to_vec()])), hosts);
+        let e = download(&mut server, "https://x.org/f", 6, &mut |_, _| Flow::More).unwrap_err();
+        assert!(e.contains("cut off at 5 of 20"), "{e}");
     }
 }

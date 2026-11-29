@@ -18,6 +18,7 @@
 //! - [`mcp`]: a Model Context Protocol client (Streamable HTTP) for tool servers.
 //! - [`vault`]: secrets the model can use (`{{secret NAME}}`) but never read.
 //! - [`web`]: fetching pages, readable text from HTML, search results.
+//! - [`hub`]: GGUF models on Hugging Face: search, quantizations, whether they fit.
 //! - [`file`]: `.vegavis` chat files, foreign chat exports, Markdown export.
 //!
 //! `no_std` + `alloc`, no dependencies: the SexOS program and host tests run the same
@@ -35,6 +36,7 @@ pub mod checkpoint;
 pub mod edit;
 pub mod file;
 pub mod http;
+pub mod hub;
 pub mod json;
 pub mod mcp;
 pub mod openai;
