@@ -14,6 +14,7 @@
 //!   and rolling an answer's file changes back.
 //! - [`soul`]: SOUL.md, IDENTITY.md, USER.md, INSTRUCTIONS.md and MEMORY.md, Muse-style.
 //! - [`routine`]: standing goals that run on a schedule.
+//! - [`persona`]: saved starting points for chats (system prompt, model, effort, tools).
 //! - [`skills`]: SKILL.md skills (the Agent Skills format) for the model to load.
 //! - [`mcp`]: a Model Context Protocol client (Streamable HTTP) for tool servers.
 //! - [`vault`]: secrets the model can use (`{{secret NAME}}`) but never read.
@@ -40,6 +41,7 @@ pub mod hub;
 pub mod json;
 pub mod mcp;
 pub mod openai;
+pub mod persona;
 pub mod provider;
 pub mod routine;
 pub mod skills;

@@ -149,13 +149,34 @@ pub struct Chat {
     /// The name of the provider (Settings) this chat asks; empty for the model server
     /// Vegavis found by itself (Zebra).
     pub provider: String,
+    /// Kept at the top of the chat list.
+    pub pinned: bool,
+    /// The persona it started from (its name), if any.
+    pub persona: String,
 }
 
 pub const DEFAULT_SYSTEM: &str = "You are Vegavis, the assistant built into SexOS. Answer clearly and briefly, use Markdown, and say when you are unsure. When a tool would help, call it.";
 
 impl Chat {
     pub fn new() -> Chat {
-        Chat { title: String::new(), model: String::new(), system: DEFAULT_SYSTEM.into(), messages: Vec::new(), sampling: Sampling::default(), tools: Vec::new(), created: 0, project: String::new(), provider: String::new() }
+        Chat { title: String::new(), model: String::new(), system: DEFAULT_SYSTEM.into(), messages: Vec::new(), sampling: Sampling::default(), tools: Vec::new(), created: 0, project: String::new(), provider: String::new(), pinned: false, persona: String::new() }
+    }
+
+    /// A new chat with this one's settings and its messages up to and including
+    /// `index`, to try another direction from there. A cut inside a tool round (calls
+    /// without all their results) moves back to before that round.
+    pub fn fork(&self, index: usize) -> Chat {
+        let mut c = self.clone();
+        c.messages.truncate(index.saturating_add(1).min(self.messages.len()));
+        // The newest assistant turn that called tools needs every result after it.
+        while let Some(at) = c.messages.iter().rposition(|m| !m.tool_calls.is_empty()) {
+            let answered = c.messages[at].tool_calls.iter().all(|t| c.messages[at + 1..].iter().any(|m| m.tool_call_id == t.id));
+            if answered { break; }
+            c.messages.truncate(at);
+        }
+        c.title = alloc::format!("{} (branch)", self.display_title());
+        c.pinned = false;
+        c
     }
 
     /// The title to show: the chosen one, or the first words of the first question.
@@ -193,6 +214,27 @@ pub fn title_from(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::json::parse;
+
+    #[test]
+    fn forks_at_a_clean_point() {
+        let mut c = Chat::new();
+        c.title = "Plan".into();
+        c.pinned = true;
+        c.messages.push(Message::new(Role::User, "a"));
+        let mut call = Message::new(Role::Assistant, "");
+        call.tool_calls.push(ToolCall { id: "t1".into(), name: "calculate".into(), arguments: "{}".into() });
+        call.tool_calls.push(ToolCall { id: "t2".into(), name: "calculate".into(), arguments: "{}".into() });
+        c.messages.push(call);
+        c.messages.push(Message::tool_result("t1", "1"));
+        c.messages.push(Message::tool_result("t2", "2"));
+        c.messages.push(Message::new(Role::Assistant, "done"));
+        assert_eq!(c.fork(4).messages.len(), 5);
+        assert_eq!(c.fork(3).messages.len(), 4);
+        // Between the two results: back to before the calls.
+        assert_eq!(c.fork(2).messages.len(), 1);
+        let f = c.fork(0);
+        assert_eq!((f.title.as_str(), f.pinned, f.messages.len()), ("Plan (branch)", false, 1));
+    }
 
     #[test]
     fn wire_form() {
