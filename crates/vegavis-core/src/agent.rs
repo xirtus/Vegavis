@@ -44,6 +44,8 @@ pub struct Turn {
     pub rounds: u32,
     /// Tools the person allowed for the rest of this chat.
     pub always: Vec<String>,
+    /// Tools known only at run time (MCP servers'), offered with the chat's own.
+    pub extra: Vec<tools::Tool>,
 }
 
 impl Turn {
@@ -71,13 +73,15 @@ impl Turn {
     }
 
     fn gate(&self, chat: &Chat, call: ToolCall) -> Pending {
-        let Some(spec) = tools::find(&call.name).filter(|_| chat.tools.contains(&call.name)) else {
-            let have: Vec<&str> = chat.tools.iter().map(String::as_str).collect();
+        let risk = tools::find(&call.name).filter(|_| chat.tools.contains(&call.name)).map(|s| s.risk)
+            .or_else(|| self.extra.iter().find(|t| t.name == call.name).map(|t| t.risk));
+        let Some(risk) = risk else {
+            let have: Vec<&str> = chat.tools.iter().map(String::as_str).chain(self.extra.iter().map(|t| t.name.as_str())).collect();
             let why = format!("There is no tool named '{}' in this chat. Tools: {}.", call.name, have.join(", "));
             return Pending { call, gate: Gate::Refuse(why), risk: Risk::Pure };
         };
-        let gate = if spec.risk.asks() && !self.always.contains(&call.name) { Gate::Ask } else { Gate::Run };
-        Pending { call, gate, risk: spec.risk }
+        let gate = if risk.asks() && !self.always.contains(&call.name) { Gate::Ask } else { Gate::Run };
+        Pending { call, gate, risk }
     }
 
     /// The person allowed `tool` for the rest of the chat.
@@ -139,7 +143,7 @@ mod tests {
     fn limits_and_errors() {
         let mut chat = Chat::new();
         chat.tools = tools::default_set();
-        let mut turn = Turn { rounds: MAX_ROUNDS, always: Vec::new() };
+        let mut turn = Turn { rounds: MAX_ROUNDS, ..Turn::default() };
         let a = answer(r#"{"choices":[{"message":{"content":"<tool_call>{\"name\":\"calculate\",\"arguments\":{\"expression\":\"1+1\"}}</tool_call>"},"finish_reason":"stop"}]}"#);
         assert_eq!(turn.answered(&mut chat, a, 0), Next::RoundLimit);
         assert!(Turn::all_answered(&chat));

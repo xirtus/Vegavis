@@ -55,8 +55,13 @@ impl Endpoint {
     /// A whole request: `method` on `base + path`, with a JSON body when given and a
     /// bearer key when the server wants one.
     pub fn request(&self, method: &str, path: &str, body: Option<&str>, key: Option<&str>, stream: bool) -> Vec<u8> {
-        let mut h = format!("{method} {}{path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Vegavis/0.1 (SexOS)\r\nConnection: close\r\n", self.base, self.host_header());
-        h.push_str(if stream { "Accept: text/event-stream\r\n" } else { "Accept: application/json\r\n" });
+        self.request_with(method, path, body, key, if stream { "text/event-stream" } else { "application/json" }, &[])
+    }
+
+    /// A request with its own Accept and extra headers (MCP's `Mcp-Session-Id`).
+    pub fn request_with(&self, method: &str, path: &str, body: Option<&str>, key: Option<&str>, accept: &str, extra: &[(&str, &str)]) -> Vec<u8> {
+        let mut h = format!("{method} {}{path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Vegavis/0.1 (SexOS)\r\nConnection: close\r\nAccept: {accept}\r\n", self.base, self.host_header());
+        for (k, v) in extra { if !v.contains(['\r', '\n']) { h.push_str(&format!("{k}: {v}\r\n")); } }
         if let Some(k) = key.filter(|k| !k.is_empty()) { h.push_str(&format!("Authorization: Bearer {k}\r\n")); }
         let mut out;
         match body {

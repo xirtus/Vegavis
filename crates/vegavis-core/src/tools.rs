@@ -44,6 +44,25 @@ impl ToolSpec {
     }
 }
 
+/// A tool known only at run time: an MCP server's, named `<server>__<tool>`. It
+/// joins the built-in ones in a request and is gated by its risk like them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tool {
+    pub name: String,
+    pub label: String,
+    pub description: String,
+    /// JSON Schema of the arguments, as JSON text.
+    pub parameters: String,
+    pub risk: Risk,
+}
+
+impl Tool {
+    pub fn to_wire(&self) -> Value {
+        let params = json::parse(&self.parameters).unwrap_or(Value::Object(Vec::new()));
+        obj([("type", "function".into()), ("function", obj([("name", self.name.as_str().into()), ("description", self.description.as_str().into()), ("parameters", params)]))])
+    }
+}
+
 /// Vegavis's own tools. MCP servers' tools join these in stage V4 (see docs/vegavis/PLAN.md).
 pub const BUILTIN: &[ToolSpec] = &[
     ToolSpec {
@@ -80,6 +99,11 @@ pub const BUILTIN: &[ToolSpec] = &[
         name: "edit_file", label: "Edit a file",
         description: "Changes part of a text file: replaces old_text, copied exactly from the file (with its indentation) and unique in it, by new_text. Read the file first. Set replace_all to change every occurrence. The person sees the diff and is asked first, and can roll it back.",
         parameters: r#"{"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["path","old_text","new_text"]}"#, risk: Risk::Write,
+    },
+    ToolSpec {
+        name: "use_skill", label: "Use a skill",
+        description: "Loads a skill: the instructions for a kind of task the person set up (the skills are listed in the system prompt). Call it before doing that kind of task, then follow what it says.",
+        parameters: r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}"#, risk: Risk::Read,
     },
     ToolSpec {
         name: "open_program", label: "Open a program",

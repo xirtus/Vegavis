@@ -9,7 +9,10 @@ use crate::tools::ToolSpec;
 use alloc::{string::String, vec::Vec};
 
 /// The JSON body of `POST /v1/chat/completions`.
-pub fn chat_request(chat: &Chat, tools: &[ToolSpec], stream: bool) -> String {
+pub fn chat_request(chat: &Chat, tools: &[ToolSpec], stream: bool) -> String { chat_request_with(chat, tools, &[], stream) }
+
+/// [`chat_request`] with tools known only at run time (MCP servers') added.
+pub fn chat_request_with(chat: &Chat, tools: &[ToolSpec], extra: &[crate::tools::Tool], stream: bool) -> String {
     let mut o: Vec<(String, Value)> = Vec::new();
     if !chat.model.is_empty() { o.push(("model".into(), chat.model.as_str().into())); }
     o.push(("messages".into(), Value::Array(chat.wire_messages())));
@@ -24,8 +27,8 @@ pub fn chat_request(chat: &Chat, tools: &[ToolSpec], stream: bool) -> String {
     if let Some(t) = s.repeat_penalty { o.push(("repeat_penalty".into(), t.into())); }
     if let Some(t) = s.seed { o.push(("seed".into(), t.into())); }
     if !s.stop.is_empty() { o.push(("stop".into(), Value::Array(s.stop.iter().map(|x| x.as_str().into()).collect()))); }
-    if !tools.is_empty() {
-        o.push(("tools".into(), Value::Array(tools.iter().map(ToolSpec::to_wire).collect())));
+    if !tools.is_empty() || !extra.is_empty() {
+        o.push(("tools".into(), Value::Array(tools.iter().map(ToolSpec::to_wire).chain(extra.iter().map(crate::tools::Tool::to_wire)).collect())));
         o.push(("tool_choice".into(), "auto".into()));
     }
     Value::Object(o).to_json()

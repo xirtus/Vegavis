@@ -10,6 +10,8 @@
 //! - [`backend`]: where answers come from (HTTP to Zebra or any server; Zebra in-process later).
 //! - [`edit`] and [`checkpoint`]: project work: exact edits, line diffs, text search,
 //!   and rolling an answer's file changes back.
+//! - [`skills`]: SKILL.md skills (the Agent Skills format) for the model to load.
+//! - [`mcp`]: a Model Context Protocol client (Streamable HTTP) for tool servers.
 //! - [`file`]: `.vegavis` chat files, foreign chat exports, Markdown export.
 //!
 //! `no_std` + `alloc`, no dependencies: the SexOS program and host tests run the same
@@ -27,5 +29,7 @@ pub mod edit;
 pub mod file;
 pub mod http;
 pub mod json;
+pub mod mcp;
 pub mod openai;
+pub mod skills;
 pub mod tools;
