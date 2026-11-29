@@ -67,9 +67,19 @@ pub const BUILTIN: &[ToolSpec] = &[
         parameters: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#, risk: Risk::Read,
     },
     ToolSpec {
+        name: "search_files", label: "Search files",
+        description: "Searches the text of every file under a folder (the project folder, or Vegavis's own space) for a word or phrase, and lists matching lines as path:line: text. Lower-case patterns ignore case. Build output and .git are skipped.",
+        parameters: r#"{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"Folder to search, relative; \"\" for the whole project"}},"required":["pattern"]}"#, risk: Risk::Read,
+    },
+    ToolSpec {
         name: "write_file", label: "Write a file",
-        description: "Writes text to a file in Vegavis's own space or a folder the person opened, replacing it if it exists. The person is asked first.",
+        description: "Writes text to a file in Vegavis's own space or a folder the person opened, replacing it if it exists. Prefer edit_file to change part of a file. The person is asked first, and can roll it back.",
         parameters: r#"{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}"#, risk: Risk::Write,
+    },
+    ToolSpec {
+        name: "edit_file", label: "Edit a file",
+        description: "Changes part of a text file: replaces old_text, copied exactly from the file (with its indentation) and unique in it, by new_text. Read the file first. Set replace_all to change every occurrence. The person sees the diff and is asked first, and can roll it back.",
+        parameters: r#"{"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["path","old_text","new_text"]}"#, risk: Risk::Write,
     },
     ToolSpec {
         name: "open_program", label: "Open a program",

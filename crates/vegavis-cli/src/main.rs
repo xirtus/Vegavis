@@ -18,7 +18,7 @@ use vegavis_core::backend::{Backend, Connector, Flow, HttpBackend, Transport};
 use vegavis_core::chat::{Chat, Message, Role};
 use vegavis_core::http::Endpoint;
 use vegavis_core::openai::{chat_request, Assembler};
-use vegavis_core::{file, tools};
+use vegavis_core::{edit, file, tools};
 
 struct Tcp(TcpStream);
 impl Transport for Tcp {
@@ -75,7 +75,44 @@ fn run_tool(name: &str, args: &str) -> String {
             Ok(p) => match std::fs::write(&p, a.str_of("content")) { Ok(()) => format!("Wrote {p}."), Err(e) => e.to_string() },
             Err(e) => e,
         },
+        "edit_file" => match path() {
+            Ok(p) => match std::fs::read_to_string(&p) {
+                Ok(before) => match edit::apply_edit(&before, a.str_of("old_text"), a.str_of("new_text"), a.get("replace_all").and_then(|v| v.as_bool()).unwrap_or(false)) {
+                    Ok((after, _)) => match std::fs::write(&p, &after) { Ok(()) => edit::unified(&p, &edit::diff(&before, &after), 40), Err(e) => e.to_string() },
+                    Err(e) => e,
+                },
+                Err(e) => e.to_string(),
+            },
+            Err(e) => e,
+        },
+        "search_files" => match confined(std::path::Path::new("."), a.str_of("path"), false) {
+            Ok(p) => {
+                let mut out = Vec::new();
+                search_dir(std::path::Path::new(&p), a.str_of("pattern"), &mut out, &mut 0);
+                if out.is_empty() { "No matches.".into() } else { out.join("\n") }
+            }
+            Err(e) => e,
+        },
         other => format!("The host CLI can't run '{other}'."),
+    }
+}
+
+/// `search_files` over a folder: at most 2,000 files and 200 hits, skipping build output.
+fn search_dir(dir: &std::path::Path, pattern: &str, out: &mut Vec<String>, files: &mut usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        if out.len() >= 200 || *files >= 2000 { return; }
+        let Ok(t) = e.file_type() else { continue };
+        let name = e.file_name().to_string_lossy().into_owned();
+        if t.is_symlink() { continue; }
+        if t.is_dir() { if !edit::skip_folder(&name) { search_dir(&e.path(), pattern, out, files); } continue; }
+        *files += 1;
+        let Ok(bytes) = std::fs::read(e.path()) else { continue };
+        if bytes.len() > 1 << 20 || bytes.contains(&0) { continue; }
+        let text = String::from_utf8_lossy(&bytes);
+        for h in edit::search(&text, pattern, 200 - out.len()) { out.push(format!("{}:{}: {}", e.path().display(), h.line, h.text)); }
     }
 }
 

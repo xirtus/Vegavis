@@ -130,13 +130,16 @@ pub struct Chat {
     /// Names of the tools this chat may use ([`crate::tools`]).
     pub tools: Vec<String>,
     pub created: u64,
+    /// The project folder the file tools work in (a path the person chose); empty for
+    /// Vegavis's own space.
+    pub project: String,
 }
 
 pub const DEFAULT_SYSTEM: &str = "You are Vegavis, the assistant built into SexOS. Answer clearly and briefly, use Markdown, and say when you are unsure. When a tool would help, call it.";
 
 impl Chat {
     pub fn new() -> Chat {
-        Chat { title: String::new(), model: String::new(), system: DEFAULT_SYSTEM.into(), messages: Vec::new(), sampling: Sampling::default(), tools: Vec::new(), created: 0 }
+        Chat { title: String::new(), model: String::new(), system: DEFAULT_SYSTEM.into(), messages: Vec::new(), sampling: Sampling::default(), tools: Vec::new(), created: 0, project: String::new() }
     }
 
     /// The title to show: the chosen one, or the first words of the first question.

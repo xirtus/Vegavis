@@ -19,6 +19,7 @@ pub fn save(chat: &Chat) -> String {
         ("created".into(), chat.created.into()),
         ("tools".into(), Value::Array(chat.tools.iter().map(|t| t.as_str().into()).collect())),
     ];
+    if !chat.project.is_empty() { o.push(("project".into(), chat.project.as_str().into())); }
     let s = &chat.sampling;
     let mut so: Vec<(String, Value)> = Vec::new();
     if let Some(v) = s.temperature { so.push(("temperature".into(), v.into())); }
@@ -51,6 +52,7 @@ pub fn load(text: &str) -> Result<Chat, String> {
             chat.title = v.str_of("title").into();
             chat.model = v.str_of("model").into();
             chat.created = v.get("created").and_then(Value::as_u64).unwrap_or(0);
+            chat.project = v.str_of("project").into();
             if let Some(t) = v.get("tools").and_then(Value::as_array) { chat.tools = t.iter().filter_map(|x| x.as_str().map(String::from)).collect(); }
             if let Some(s) = v.get("sampling") { chat.sampling = sampling(s); }
             v.get("messages").ok_or_else(|| String::from("This file has no messages."))?

@@ -8,6 +8,8 @@
 //! - [`tools`] and [`agent`]: the tools the model may call and the loop that runs them,
 //!   asking the person before anything writes or runs.
 //! - [`backend`]: where answers come from (HTTP to Zebra or any server; Zebra in-process later).
+//! - [`edit`] and [`checkpoint`]: project work: exact edits, line diffs, text search,
+//!   and rolling an answer's file changes back.
 //! - [`file`]: `.vegavis` chat files, foreign chat exports, Markdown export.
 //!
 //! `no_std` + `alloc`, no dependencies: the SexOS program and host tests run the same
@@ -20,6 +22,8 @@ extern crate std;
 pub mod agent;
 pub mod backend;
 pub mod chat;
+pub mod checkpoint;
+pub mod edit;
 pub mod file;
 pub mod http;
 pub mod json;
