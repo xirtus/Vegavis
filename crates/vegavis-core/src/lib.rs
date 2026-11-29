@@ -12,6 +12,7 @@
 //! - [`backend`]: where answers come from (HTTP to Zebra or any server; Zebra in-process later).
 //! - [`edit`] and [`checkpoint`]: project work: exact edits, line diffs, text search,
 //!   and rolling an answer's file changes back.
+//! - [`soul`]: SOUL.md, IDENTITY.md, USER.md, INSTRUCTIONS.md and MEMORY.md, Muse-style.
 //! - [`skills`]: SKILL.md skills (the Agent Skills format) for the model to load.
 //! - [`mcp`]: a Model Context Protocol client (Streamable HTTP) for tool servers.
 //! - [`file`]: `.vegavis` chat files, foreign chat exports, Markdown export.
@@ -36,4 +37,5 @@ pub mod mcp;
 pub mod openai;
 pub mod provider;
 pub mod skills;
+pub mod soul;
 pub mod tools;

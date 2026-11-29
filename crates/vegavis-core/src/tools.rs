@@ -15,6 +15,9 @@ pub enum Risk {
     Pure,
     /// Reads the person's files or the web.
     Read,
+    /// Changes Vegavis's own soul, name or memory: runs at once, shown as a diff the
+    /// person can undo.
+    Own,
     /// Writes files or changes settings.
     Write,
     /// Starts programs or commands.
@@ -104,6 +107,26 @@ pub const BUILTIN: &[ToolSpec] = &[
         name: "use_skill", label: "Use a skill",
         description: "Loads a skill: the instructions for a kind of task the person set up (the skills are listed in the system prompt). Call it before doing that kind of task, then follow what it says.",
         parameters: r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}"#, risk: Risk::Read,
+    },
+    ToolSpec {
+        name: "remember", label: "Remember",
+        description: "Keeps one short, lasting fact in your memory (MEMORY.md), dated, for every later chat: something about the person, their work, their preferences or a decision. Never passwords or other secrets.",
+        parameters: r#"{"type":"object","properties":{"fact":{"type":"string","description":"One fact, in a sentence"}},"required":["fact"]}"#, risk: Risk::Own,
+    },
+    ToolSpec {
+        name: "forget", label: "Forget",
+        description: "Removes the memories (lines of MEMORY.md) that contain the given text, when they are wrong or no longer true, or the person asks you to forget.",
+        parameters: r#"{"type":"object","properties":{"text":{"type":"string","description":"Words the memories to remove contain"}},"required":["text"]}"#, risk: Risk::Own,
+    },
+    ToolSpec {
+        name: "update_soul", label: "Update my soul",
+        description: "Rewrites your SOUL.md: who you are, your voice, values and limits. Send the whole new file, and say why. Use it when the person asks you to change, or when you have learned who you want to be.",
+        parameters: r#"{"type":"object","properties":{"soul":{"type":"string","description":"The whole new SOUL.md, in Markdown"},"why":{"type":"string"}},"required":["soul"]}"#, risk: Risk::Own,
+    },
+    ToolSpec {
+        name: "set_name", label: "Change my name",
+        description: "Changes the name you go by (in IDENTITY.md). Use it when the person gives you a name or asks you to choose one.",
+        parameters: r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}"#, risk: Risk::Own,
     },
     ToolSpec {
         name: "open_program", label: "Open a program",
