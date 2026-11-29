@@ -119,12 +119,13 @@ pub fn calculate(expr: &str) -> Result<f64, String> {
     Ok(v)
 }
 
-/// The number as a person writes it: no trailing zeros, up to 12 significant digits.
+/// The number as a person writes it: rounded to 12 significant digits (so 0.1 + 0.2 is
+/// 0.3), no trailing zeros, and small or huge values kept rather than rounded to 0.
 pub fn format_number(v: f64) -> String {
     if v == (v as i64) as f64 && v.abs() < 1e15 { return format!("{}", v as i64); }
-    let s = format!("{:.12}", v);
-    let s = s.trim_end_matches('0').trim_end_matches('.');
-    String::from(s)
+    let rounded: f64 = format!("{:.11e}", v).parse().unwrap_or(v);
+    if rounded != 0.0 && (rounded.abs() < 1e-6 || rounded.abs() >= 1e15) { return format!("{rounded:e}"); }
+    format!("{rounded}")
 }
 
 struct Calc<'a> { s: &'a [u8], i: usize, depth: usize }
@@ -223,8 +224,11 @@ impl Calc<'_> {
 fn floor(x: f64) -> f64 { let t = x as i64 as f64; if t > x { t - 1.0 } else { t } }
 fn sqrt(x: f64) -> f64 {
     if x == 0.0 { return 0.0; }
-    let mut g = if x > 1.0 { x / 2.0 } else { 1.0 };
-    for _ in 0..80 { g = 0.5 * (g + x / g); }
+    // Start at 2^(e/2), within a factor of two of the root over the whole f64 range, so
+    // Newton converges in a handful of steps.
+    let e = ((x.to_bits() >> 52) & 0x7FF) as i64 - 1023;
+    let mut g = f64::from_bits(((e / 2 + 1023).clamp(1, 2046) as u64) << 52);
+    for _ in 0..64 { g = 0.5 * (g + x / g); }
     g
 }
 fn ln(x: f64) -> f64 {
@@ -307,6 +311,12 @@ mod tests {
         for bad in ["1/0", "(1+2", "2 +", "foo(1)", "sqrt(-1)", "1 2"] { assert!(calculate(bad).is_err(), "{bad}"); }
         assert_eq!(format_number(88.0), "88");
         assert_eq!(format_number(0.1 + 0.2), "0.3");
+        assert_eq!(format_number(calculate("1e-13").unwrap()), "1e-13");
+        assert_eq!(format_number(2.5e20), "2.5e20");
+        assert_eq!(format_number(-0.125), "-0.125");
+        assert!(close(calculate("sqrt(1e100)").unwrap(), 1e50));
+        assert!(close(calculate("sqrt(1e-100)").unwrap(), 1e-50));
+        assert!(close(calculate("sqrt(0.25)").unwrap(), 0.5));
     }
 
     #[test]

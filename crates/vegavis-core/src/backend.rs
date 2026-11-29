@@ -50,7 +50,12 @@ impl<C: Connector> HttpBackend<C> {
         let mut part = Vec::new();
         loop {
             let n = t.read(&mut buf)?;
-            if n == 0 { r.end(); break; }
+            if n == 0 {
+                // A body cut short (Content-Length or chunks unfinished) is an error, not
+                // a finished answer; what arrived so far was already handed on.
+                if r.has_head() && !r.end() { return Err(format!("{} closed the connection before the answer was complete.", self.endpoint.url())); }
+                break;
+            }
             part.clear();
             r.feed(&buf[..n], &mut part).map_err(|e| format!("The server's answer is malformed ({e:?})."))?;
             if r.has_head() && !part.is_empty() && on_body(&r, &part) == Flow::Stop { break; }
@@ -157,6 +162,10 @@ mod tests {
         assert_eq!(a.message.content, "whole");
         let (mut b, _) = backend(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 11\r\n\r\nupstream down", 64);
         assert!(b.chat("{}", &mut |_| Flow::More).unwrap_err().contains("502"));
+        let (mut b, _) = backend(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 9999\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n", 16);
+        let mut got = 0;
+        assert!(b.chat("{}", &mut |_| { got += 1; Flow::More }).unwrap_err().contains("before the answer was complete"));
+        assert_eq!(got, 1);
         let (mut b, _) = backend(b"", 1);
         assert!(b.chat("{}", &mut |_| Flow::More).unwrap_err().contains("without answering"));
         let (mut b, _) = backend(b"HTTP/1.1 200 OK\r\nContent-Length: 28\r\n\r\n{\"data\":[{\"id\":\"zebra-3b\"}]}", 4);

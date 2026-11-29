@@ -37,14 +37,31 @@ impl Connector for Net {
 
 fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
 
+/// `rel` inside `root`, refusing any path through a symbolic link (one could point
+/// outside the folder the tools may use). `create`: the last parts may not exist yet.
+fn confined(root: &std::path::Path, rel: &str, create: bool) -> Result<String, String> {
+    let rel = tools::safe_path(rel)?;
+    let mut at = root.canonicalize().map_err(|e| e.to_string())?;
+    for part in rel.split('/').filter(|p| !p.is_empty()) {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.file_type().is_symlink() => return Err(format!("{rel} goes through a link; file tools stay inside their folder.")),
+            Ok(_) => {}
+            Err(_) if create => break,
+            Err(e) => return Err(format!("{rel}: {e}")),
+        }
+    }
+    Ok(root.join(&rel).to_string_lossy().into_owned())
+}
+
 fn run_tool(name: &str, args: &str) -> String {
     let a = match tools::arguments(args) { Ok(a) => a, Err(e) => return e };
-    let path = || tools::safe_path(a.str_of("path"));
+    let path = || confined(std::path::Path::new("."), a.str_of("path"), name == "write_file");
     match name {
         "current_time" => format!("Unix time {} (the host CLI has no time zone).", now()),
         "calculate" => match tools::calculate(a.str_of("expression")) { Ok(v) => tools::format_number(v), Err(e) => e },
         "list_folder" => match path() {
-            Ok(p) => match std::fs::read_dir(if p.is_empty() { ".".into() } else { p }) {
+            Ok(p) => match std::fs::read_dir(&p) {
                 Ok(d) => d.filter_map(|e| e.ok()).map(|e| { let dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false); format!("{}{}", e.file_name().to_string_lossy(), if dir { "/" } else { "" }) }).collect::<Vec<_>>().join("\n"),
                 Err(e) => e.to_string(),
             },
@@ -137,5 +154,26 @@ fn main() {
         _ => {
             println!("vegavis models [URL]\nvegavis chat [URL] [--model ID] [--tools] [--yes] [--save FILE] [--max-tokens N] [--temperature T] PROMPT...");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn links_stay_inside() {
+        let base = std::env::temp_dir().join(format!("vegavis-confined-{}", std::process::id()));
+        let root = base.join("root");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(base.join("secret"), "x").unwrap();
+        std::os::unix::fs::symlink(base.join("secret"), root.join("link")).unwrap();
+        std::os::unix::fs::symlink(&base, root.join("sub/up")).unwrap();
+        assert!(super::confined(&root, "link", false).is_err());
+        assert!(super::confined(&root, "sub/up/secret", false).is_err());
+        assert!(super::confined(&root, "sub/up/new.txt", true).is_err());
+        assert!(super::confined(&root, "sub", false).is_ok());
+        assert!(super::confined(&root, "sub/new.txt", true).is_ok());
+        assert!(super::confined(&root, "../secret", false).is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

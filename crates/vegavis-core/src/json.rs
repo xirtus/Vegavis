@@ -67,7 +67,14 @@ impl From<&str> for Value { fn from(s: &str) -> Self { Value::String(s.into()) }
 impl From<String> for Value { fn from(s: String) -> Self { Value::String(s) } }
 impl From<bool> for Value { fn from(b: bool) -> Self { Value::Bool(b) } }
 impl From<f64> for Value { fn from(n: f64) -> Self { Value::Number(n) } }
-impl From<f32> for Value { fn from(n: f32) -> Self { Value::Number(n as f64) } }
+// An f32 setting (0.7) is kept as the decimal it was written as, not as 0.699999988.
+impl From<f32> for Value {
+    fn from(n: f32) -> Self {
+        let mut s = String::new();
+        let _ = write!(s, "{n}");
+        Value::Number(s.parse().unwrap_or(n as f64))
+    }
+}
 impl From<u32> for Value { fn from(n: u32) -> Self { Value::Number(n as f64) } }
 impl From<u64> for Value { fn from(n: u64) -> Self { Value::Number(n as f64) } }
 impl From<Vec<Value>> for Value { fn from(a: Vec<Value>) -> Self { Value::Array(a) } }
@@ -75,8 +82,8 @@ impl From<Vec<Value>> for Value { fn from(a: Vec<Value>) -> Self { Value::Array(
 fn write_number(n: f64, out: &mut String) {
     if !n.is_finite() { out.push_str("null"); return; }
     if n == (n as i64) as f64 && n.abs() < 9.0e15 { let _ = write!(out, "{}", n as i64); return; }
-    // Shortest text that reads back as the same f32 is enough for sampling settings.
-    let _ = write!(out, "{}", n as f32);
+    // The shortest text that reads back as the same f64 (never an exponent, so always JSON).
+    let _ = write!(out, "{}", n);
 }
 
 pub fn write_string(s: &str, out: &mut String) {
@@ -248,6 +255,12 @@ mod tests {
     fn writer_escapes_and_orders() {
         let v = obj([("z", 1u32.into()), ("a", "t\u{1}".into()), ("f", 0.7f32.into()), ("l", vec![Value::Null].into())]);
         assert_eq!(v.to_json(), r#"{"z":1,"a":"t\u0001","f":0.7,"l":[null]}"#);
+        // Seeds and other big integers stay exact; huge and tiny values stay valid JSON.
+        assert_eq!(Value::from(9_007_199_254_740_991u64).to_json(), "9007199254740991");
+        for n in [1e300, -2.5e-300, 0.1 + 0.2, 1e20 + 0.5] {
+            let t = Value::Number(n).to_json();
+            assert_eq!(parse(&t).unwrap().as_f64(), Some(n), "{t}");
+        }
     }
 
     #[test]
