@@ -94,6 +94,16 @@ pub const BUILTIN: &[ToolSpec] = &[
         parameters: r#"{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"Folder to search, relative; \"\" for the whole project"}},"required":["pattern"]}"#, risk: Risk::Read,
     },
     ToolSpec {
+        name: "qlue", label: "Run a Qlue command",
+        description: "Runs a line of Qlue, SexOS's shell (structured pipelines), read-only, in the chat's folder (\"/\" is its top): ls, open, where, sort-by, select, get, lines, length, math sum, from/to json, help. For example: ls | where size > 1mb | sort-by size; open notes.json | get items | where done == false. Programs don't run here; to change files use qlue_write.",
+        parameters: r#"{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}"#, risk: Risk::Read,
+    },
+    ToolSpec {
+        name: "qlue_write", label: "Run a Qlue command that changes files",
+        description: "Runs a line of Qlue that may change files in the chat's folder (mkdir, mv, cp, rm, save, > file). The person sees the command and is asked first, and can roll the changes back. Use qlue for anything that only reads.",
+        parameters: r#"{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}"#, risk: Risk::Write,
+    },
+    ToolSpec {
         name: "write_file", label: "Write a file",
         description: "Writes text to a file in Vegavis's own space or a folder the person opened, replacing it if it exists. Prefer edit_file to change part of a file. The person is asked first, and can roll it back.",
         parameters: r#"{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}"#, risk: Risk::Write,
