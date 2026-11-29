@@ -72,10 +72,14 @@ pub fn name(identity: &str) -> String {
 pub fn with_name(identity: &str, new: &str) -> Result<String, String> {
     let new = new.trim();
     if new.is_empty() || new.chars().count() > 40 || new.contains(['\n', '\r']) { return Err("A name is one line of at most 40 characters.".into()); }
+    let old = name(identity);
     let mut out = String::new();
     let mut done = false;
     for l in identity.lines() {
-        if !done && l.trim().starts_with("Name:") { out.push_str(&format!("Name: {new}\n")); done = true; } else { out.push_str(l); out.push('\n'); }
+        if !done && l.trim().starts_with("Name:") { out.push_str(&format!("Name: {new}\n")); done = true; continue; }
+        // The old name elsewhere ("Introduces itself as: Vegavis, ...") follows it.
+        out.push_str(&if done { l.replace(&old, new) } else { l.into() });
+        out.push('\n');
     }
     if !done {
         let head = if identity.trim().is_empty() { String::from("# Identity\n\n") } else { out };
@@ -199,7 +203,7 @@ mod tests {
         assert_eq!(name(DEFAULT_IDENTITY), "Vegavis");
         let id = with_name(DEFAULT_IDENTITY, "Iaai").unwrap();
         assert_eq!(name(&id), "Iaai");
-        assert!(id.contains("Introduces itself as"));
+        assert!(id.contains("Introduces itself as: Iaai, the assistant"));
         assert_eq!(name(&with_name("", "Nova").unwrap()), "Nova");
         assert!(with_name(DEFAULT_IDENTITY, "").is_err());
         assert_eq!(date(0), "1970-01-01");
