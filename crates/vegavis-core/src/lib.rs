@@ -17,6 +17,7 @@
 //! - [`persona`]: saved starting points for chats (system prompt, model, effort, tools).
 //! - [`skills`]: SKILL.md skills (the Agent Skills format) for the model to load.
 //! - [`mcp`]: a Model Context Protocol client (Streamable HTTP) for tool servers.
+//! - [`lugosi`]: the Lugosi fleet control plane: its tools, and model servers on the mesh.
 //! - [`vault`]: secrets the model can use (`{{secret NAME}}`) but never read.
 //! - [`web`]: fetching pages, readable text from HTML, search results.
 //! - [`hub`]: GGUF models on Hugging Face: search, quantizations, whether they fit.
@@ -39,6 +40,7 @@ pub mod file;
 pub mod http;
 pub mod hub;
 pub mod json;
+pub mod lugosi;
 pub mod mcp;
 pub mod openai;
 pub mod persona;
