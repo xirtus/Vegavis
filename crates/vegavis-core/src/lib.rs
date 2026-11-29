@@ -16,6 +16,7 @@
 //! - [`routine`]: standing goals that run on a schedule.
 //! - [`skills`]: SKILL.md skills (the Agent Skills format) for the model to load.
 //! - [`mcp`]: a Model Context Protocol client (Streamable HTTP) for tool servers.
+//! - [`vault`]: secrets the model can use (`{{secret NAME}}`) but never read.
 //! - [`web`]: fetching pages, readable text from HTML, search results.
 //! - [`file`]: `.vegavis` chat files, foreign chat exports, Markdown export.
 //!
@@ -42,4 +43,5 @@ pub mod routine;
 pub mod skills;
 pub mod soul;
 pub mod tools;
+pub mod vault;
 pub mod web;

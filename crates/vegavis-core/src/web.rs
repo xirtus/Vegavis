@@ -15,6 +15,16 @@ pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 /// GETs `url`, following up to five redirects.
 pub fn fetch<C: Connector>(connector: &mut C, url: &str) -> Result<Page, String> {
+    request(connector, "GET", url, &[("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5"), ("Accept-Language", "en")], None)
+}
+
+/// Any request (`http_request`): GETs and HEADs follow redirects; other methods don't.
+pub fn request<C: Connector>(connector: &mut C, method: &str, url: &str, headers: &[(&str, &str)], body: Option<&str>) -> Result<Page, String> {
+    let method = if method.trim().is_empty() { String::from("GET") } else { method.trim().to_ascii_uppercase() };
+    if !method.bytes().all(|b| b.is_ascii_uppercase()) { return Err(format!("{method} isn't an HTTP method.")); }
+    let follow = method == "GET" || method == "HEAD";
+    let accept = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("accept")).map_or("*/*", |(_, v)| *v);
+    let extra: Vec<(&str, &str)> = headers.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("accept") && !k.eq_ignore_ascii_case("host") && !k.eq_ignore_ascii_case("content-length")).copied().collect();
     let mut url = String::from(url.trim());
     if !url.contains("://") { url = format!("https://{url}"); }
     for _ in 0..6 {
@@ -22,7 +32,7 @@ pub fn fetch<C: Connector>(connector: &mut C, url: &str) -> Result<Page, String>
         let mut t = connector.connect(&e)?;
         let mut e2 = e.clone();
         if e2.base.is_empty() { e2.base = "/".into(); }
-        t.write_all(&e2.request_with("GET", "", None, None, "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5", &[("Accept-Language", "en")]))?;
+        t.write_all(&e2.request_with(&method, "", body, None, accept, &extra))?;
         let mut r = Response::new();
         let (mut buf, mut body) = (alloc::vec![0u8; 16 * 1024], Vec::new());
         loop {
@@ -32,7 +42,7 @@ pub fn fetch<C: Connector>(connector: &mut C, url: &str) -> Result<Page, String>
             if r.is_done() || body.len() > MAX_BYTES { break; }
         }
         if !r.has_head() { return Err(format!("{url} closed the connection without answering.")); }
-        if (300..400).contains(&r.status) {
+        if follow && (300..400).contains(&r.status) {
             if let Some(loc) = r.header("location") { url = join(&url, loc); continue; }
         }
         body.truncate(MAX_BYTES);

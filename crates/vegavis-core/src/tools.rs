@@ -119,6 +119,16 @@ pub const BUILTIN: &[ToolSpec] = &[
         parameters: r#"{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}"#, risk: Risk::Read,
     },
     ToolSpec {
+        name: "http_request", label: "Call a web API",
+        description: "Sends an HTTP request (an API call) and answers the status and body. Where a secret belongs (a token in a header), write {{secret NAME}}: Vegavis fills it in as the request leaves, only for the hosts that secret allows; you never see the value. list_secrets names them.",
+        parameters: r#"{"type":"object","properties":{"method":{"type":"string","description":"GET, POST, PUT, PATCH or DELETE"},"url":{"type":"string"},"headers":{"type":"object","additionalProperties":{"type":"string"}},"body":{"type":"string"}},"required":["url"]}"#, risk: Risk::Write,
+    },
+    ToolSpec {
+        name: "list_secrets", label: "List secrets",
+        description: "The names of the secrets the person keeps for you and the hosts each may go to (never their values).",
+        parameters: r#"{"type":"object","properties":{}}"#, risk: Risk::Read,
+    },
+    ToolSpec {
         name: "remember", label: "Remember",
         description: "Keeps one short, lasting fact in your memory (MEMORY.md), dated, for every later chat: something about the person, their work, their preferences or a decision. Never passwords or other secrets.",
         parameters: r#"{"type":"object","properties":{"fact":{"type":"string","description":"One fact, in a sentence"}},"required":["fact"]}"#, risk: Risk::Own,

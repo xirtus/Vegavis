@@ -66,7 +66,8 @@ impl Endpoint {
         let mut out;
         match body {
             Some(b) => {
-                h.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n\r\n", b.len()));
+                if !extra.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) { h.push_str("Content-Type: application/json\r\n"); }
+                h.push_str(&format!("Content-Length: {}\r\n\r\n", b.len()));
                 out = h.into_bytes();
                 out.extend_from_slice(b.as_bytes());
             }
