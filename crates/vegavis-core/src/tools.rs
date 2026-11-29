@@ -109,6 +109,16 @@ pub const BUILTIN: &[ToolSpec] = &[
         parameters: r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}"#, risk: Risk::Read,
     },
     ToolSpec {
+        name: "web_search", label: "Search the web",
+        description: "Searches the web and answers the top results: title, address and a snippet each. Then read the useful pages with web_fetch.",
+        parameters: r#"{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}"#, risk: Risk::Read,
+    },
+    ToolSpec {
+        name: "web_fetch", label: "Read a web page",
+        description: "Reads a web page as text, with its links numbered and listed at the end so you can follow them.",
+        parameters: r#"{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}"#, risk: Risk::Read,
+    },
+    ToolSpec {
         name: "remember", label: "Remember",
         description: "Keeps one short, lasting fact in your memory (MEMORY.md), dated, for every later chat: something about the person, their work, their preferences or a decision. Never passwords or other secrets.",
         parameters: r#"{"type":"object","properties":{"fact":{"type":"string","description":"One fact, in a sentence"}},"required":["fact"]}"#, risk: Risk::Own,

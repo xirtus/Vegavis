@@ -16,6 +16,7 @@
 //! - [`routine`]: standing goals that run on a schedule.
 //! - [`skills`]: SKILL.md skills (the Agent Skills format) for the model to load.
 //! - [`mcp`]: a Model Context Protocol client (Streamable HTTP) for tool servers.
+//! - [`web`]: fetching pages, readable text from HTML, search results.
 //! - [`file`]: `.vegavis` chat files, foreign chat exports, Markdown export.
 //!
 //! `no_std` + `alloc`, no dependencies: the SexOS program and host tests run the same
@@ -41,3 +42,4 @@ pub mod routine;
 pub mod skills;
 pub mod soul;
 pub mod tools;
+pub mod web;
