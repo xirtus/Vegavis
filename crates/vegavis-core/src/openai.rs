@@ -242,7 +242,64 @@ pub fn text_tool_calls(content: &str) -> (String, Vec<ToolCall>) {
         rest = &after[end + "</tool_call>".len()..];
     }
     text.push_str(rest);
+    if calls.is_empty() { return bare_tool_calls(text.trim()); }
     (String::from(text.trim()), calls)
+}
+
+/// Llama 3 style: the answer ends with bare `{"name":..,"parameters":{..}}` objects
+/// (maybe after `<|python_tag|>` or in a ```json fence). Only objects at the very end
+/// count, so JSON shown in the middle of an answer stays text.
+fn bare_tool_calls(content: &str) -> (String, Vec<ToolCall>) {
+    let mut calls = Vec::new();
+    let mut end = content.len();
+    loop {
+        let tail = trim_tail(&content[..end]);
+        if !tail.ends_with('}') { break; }
+        let Some(start) = object_start(tail) else { break };
+        let Ok(v) = json::parse(&tail[start..]) else { break };
+        let name = v.str_of("name");
+        let args = v.get("parameters").or_else(|| v.get("arguments"));
+        let ok_args = matches!(args, Some(Value::Object(_)) | Some(Value::String(_)));
+        if name.is_empty() || !ok_args || matches!(&v, Value::Object(o) if o.len() > 3) { break; }
+        let arguments = match args { Some(Value::String(s)) => s.clone(), Some(other) => other.to_json(), None => "{}".into() };
+        calls.insert(0, ToolCall { id: String::new(), name: name.into(), arguments });
+        end = start;
+        // Objects separated by `;` or `,` (several calls in one go).
+        end = content[..end].trim_end().trim_end_matches([';', ',']).len();
+    }
+    if calls.is_empty() { return (String::from(content), calls); }
+    (String::from(trim_tail(&content[..end]).trim()), calls)
+}
+
+/// `s` without trailing space, code fences, `<|python_tag|>` and end-of-turn marks.
+fn trim_tail(s: &str) -> &str {
+    let mut t = s.trim_end();
+    loop {
+        let before = t.len();
+        for mark in ["```json", "```", "<|python_tag|>", "<|eom_id|>", "<|eot_id|>"] { t = t.strip_suffix(mark).unwrap_or(t).trim_end(); }
+        if t.len() == before { return t; }
+    }
+}
+
+/// Where the JSON object that ends `s` (with its last `}`) starts: braces matched
+/// outside strings, from the end.
+fn object_start(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    // Forward scan keeps string state right; remember each depth-0 opening.
+    let (mut depth, mut in_str, mut esc, mut start) = (0i32, false, false, None);
+    for (i, &c) in b.iter().enumerate() {
+        if in_str {
+            if esc { esc = false; } else if c == b'\\' { esc = true; } else if c == b'"' { in_str = false; }
+            continue;
+        }
+        match c {
+            b'"' if depth > 0 => in_str = true,
+            b'{' => { if depth == 0 { start = Some(i); } depth += 1; }
+            b'}' if depth > 0 => depth -= 1,
+            _ => {}
+        }
+    }
+    (depth == 0).then_some(start).flatten()
 }
 
 /// A model the server offers (`GET /v1/models`).
@@ -279,6 +336,20 @@ pub fn parse_models(body: &str) -> Result<Vec<ModelInfo>, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn llama_bare_tool_calls() {
+        let (t, c) = super::text_tool_calls("I'll need to call the delegate function.\n\n{\"name\":\"delegate\",\"parameters\":{\"task\":\"plan a trip\",\"persona\":\"\"}}");
+        assert_eq!((t.as_str(), c.len(), c[0].name.as_str()), ("I'll need to call the delegate function.", 1, "delegate"));
+        assert!(c[0].arguments.contains("plan a trip"));
+        let (_, c) = super::text_tool_calls("<|python_tag|>{\"name\": \"calculate\", \"parameters\": {\"expression\": \"1+1\"}}; {\"name\": \"current_time\", \"parameters\": {}}");
+        assert_eq!(c.iter().map(|c| c.name.as_str()).collect::<alloc::vec::Vec<_>>(), ["calculate", "current_time"]);
+        let (_, c) = super::text_tool_calls("```json\n{\"name\": \"web_search\", \"arguments\": {\"query\": \"a }\"}}\n```");
+        assert_eq!(c[0].arguments, "{\"query\":\"a }\"}");
+        // JSON in the middle of an answer, or without parameters, stays text.
+        assert!(super::text_tool_calls("Use {\"name\":\"x\",\"parameters\":{}} like this.").1.is_empty());
+        assert!(super::text_tool_calls("{\"name\":\"Ada\",\"age\":36}").1.is_empty());
+    }
+
     use super::*;
     use crate::chat::Sampling;
     use alloc::vec;
