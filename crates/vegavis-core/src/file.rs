@@ -19,6 +19,10 @@ pub fn save(chat: &Chat) -> String {
         ("created".into(), chat.created.into()),
         ("tools".into(), Value::Array(chat.tools.iter().map(|t| t.as_str().into()).collect())),
     ];
+    if !chat.project.is_empty() { o.push(("project".into(), chat.project.as_str().into())); }
+    if !chat.provider.is_empty() { o.push(("provider".into(), chat.provider.as_str().into())); }
+    if chat.pinned { o.push(("pinned".into(), true.into())); }
+    if !chat.persona.is_empty() { o.push(("persona".into(), chat.persona.as_str().into())); }
     let s = &chat.sampling;
     let mut so: Vec<(String, Value)> = Vec::new();
     if let Some(v) = s.temperature { so.push(("temperature".into(), v.into())); }
@@ -28,6 +32,7 @@ pub fn save(chat: &Chat) -> String {
     if let Some(v) = s.min_p { so.push(("min_p".into(), v.into())); }
     if let Some(v) = s.repeat_penalty { so.push(("repeat_penalty".into(), v.into())); }
     if let Some(v) = s.seed { so.push(("seed".into(), v.into())); }
+    if !s.effort.is_empty() { so.push(("effort".into(), s.effort.as_str().into())); }
     if !s.stop.is_empty() { so.push(("stop".into(), Value::Array(s.stop.iter().map(|x| x.as_str().into()).collect()))); }
     o.push(("sampling".into(), Value::Object(so)));
     o.push(("messages".into(), Value::Array(chat.messages.iter().map(Message::to_file).collect())));
@@ -51,6 +56,10 @@ pub fn load(text: &str) -> Result<Chat, String> {
             chat.title = v.str_of("title").into();
             chat.model = v.str_of("model").into();
             chat.created = v.get("created").and_then(Value::as_u64).unwrap_or(0);
+            chat.project = v.str_of("project").into();
+            chat.provider = v.str_of("provider").into();
+            chat.pinned = v.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+            chat.persona = v.str_of("persona").into();
             if let Some(t) = v.get("tools").and_then(Value::as_array) { chat.tools = t.iter().filter_map(|x| x.as_str().map(String::from)).collect(); }
             if let Some(s) = v.get("sampling") { chat.sampling = sampling(s); }
             v.get("messages").ok_or_else(|| String::from("This file has no messages."))?
@@ -72,6 +81,7 @@ fn sampling(v: &Value) -> Sampling {
     Sampling {
         temperature: f("temperature"), top_p: f("top_p"), max_tokens: u("max_tokens").map(|x| x as u32),
         top_k: u("top_k").map(|x| x as u32), min_p: f("min_p"), repeat_penalty: f("repeat_penalty"), seed: u("seed"),
+        effort: v.str_of("effort").into(),
         stop: v.get("stop").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
     }
 }
@@ -123,6 +133,9 @@ mod tests {
         c.tools = vec!["calculate".into()];
         c.sampling.temperature = Some(0.6);
         c.sampling.stop = vec!["</s>".into()];
+        c.sampling.effort = "high".into();
+        c.pinned = true;
+        c.persona = "Coder".into();
         c.messages.push(Message::new(Role::User, "What is 2+2?\nThanks"));
         let mut a = Message::new(Role::Assistant, "");
         a.reasoning = "Use the calculator.".into();

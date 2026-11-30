@@ -9,7 +9,10 @@ use crate::tools::ToolSpec;
 use alloc::{string::String, vec::Vec};
 
 /// The JSON body of `POST /v1/chat/completions`.
-pub fn chat_request(chat: &Chat, tools: &[ToolSpec], stream: bool) -> String {
+pub fn chat_request(chat: &Chat, tools: &[ToolSpec], stream: bool) -> String { chat_request_with(chat, tools, &[], stream) }
+
+/// [`chat_request`] with tools known only at run time (MCP servers') added.
+pub fn chat_request_with(chat: &Chat, tools: &[ToolSpec], extra: &[crate::tools::Tool], stream: bool) -> String {
     let mut o: Vec<(String, Value)> = Vec::new();
     if !chat.model.is_empty() { o.push(("model".into(), chat.model.as_str().into())); }
     o.push(("messages".into(), Value::Array(chat.wire_messages())));
@@ -23,9 +26,11 @@ pub fn chat_request(chat: &Chat, tools: &[ToolSpec], stream: bool) -> String {
     if let Some(t) = s.min_p { o.push(("min_p".into(), t.into())); }
     if let Some(t) = s.repeat_penalty { o.push(("repeat_penalty".into(), t.into())); }
     if let Some(t) = s.seed { o.push(("seed".into(), t.into())); }
+    // OpenAI-style servers know low/medium/high.
+    if !s.effort.is_empty() { o.push(("reasoning_effort".into(), (if s.effort == "max" { "high" } else { s.effort.as_str() }).into())); }
     if !s.stop.is_empty() { o.push(("stop".into(), Value::Array(s.stop.iter().map(|x| x.as_str().into()).collect()))); }
-    if !tools.is_empty() {
-        o.push(("tools".into(), Value::Array(tools.iter().map(ToolSpec::to_wire).collect())));
+    if !tools.is_empty() || !extra.is_empty() {
+        o.push(("tools".into(), Value::Array(tools.iter().map(ToolSpec::to_wire).chain(extra.iter().map(crate::tools::Tool::to_wire)).collect())));
         o.push(("tool_choice".into(), "auto".into()));
     }
     Value::Object(o).to_json()
@@ -145,6 +150,8 @@ impl Assembler {
             return change;
         }
         if let Some(m) = v.get("model").and_then(Value::as_str) { if self.model.is_empty() { self.model = m.into(); } }
+        // An Anthropic-style answer's own blocks (see crate::anthropic), kept to send back.
+        if let Some(b) = v.get("vegavis_blocks") { self.message.blocks = b.to_json(); }
         if let Some(u) = v.get("usage").filter(|u| !u.is_null()) {
             self.usage = Some(Usage { prompt: u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0), completion: u.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0) });
         }
@@ -240,7 +247,25 @@ pub fn text_tool_calls(content: &str) -> (String, Vec<ToolCall>) {
 
 /// A model the server offers (`GET /v1/models`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ModelInfo { pub id: String, pub owned_by: String }
+pub struct ModelInfo {
+    pub id: String,
+    pub owned_by: String,
+    /// The context window in tokens when the server says (0 when it doesn't).
+    pub context: u64,
+}
+
+/// The context window a model list entry gives, under whichever name the server uses
+/// (OpenRouter, vLLM, LM Studio, llama.cpp's `meta`, Anthropic, Zebra).
+fn context_of(m: &Value) -> u64 {
+    ["context_length", "max_model_len", "max_context_length", "loaded_context_length", "max_input_tokens", "context_window"]
+        .iter().find_map(|k| m.get(k).and_then(Value::as_u64))
+        .or_else(|| m.get("meta").and_then(|x| x.get("n_ctx_train").or_else(|| x.get("n_ctx"))).and_then(Value::as_u64))
+        .unwrap_or(0)
+}
+
+/// The tokens the chat fills after an answer (its prompt plus the answer), for the
+/// context meter.
+pub fn context_used(usage: Usage) -> u64 { usage.prompt + usage.completion }
 
 pub fn parse_models(body: &str) -> Result<Vec<ModelInfo>, String> {
     let v = json::parse(body.trim()).map_err(|_| String::from("The server's model list isn't JSON."))?;
@@ -248,7 +273,7 @@ pub fn parse_models(body: &str) -> Result<Vec<ModelInfo>, String> {
     let list = v.get("data").or_else(|| v.get("models")).and_then(Value::as_array).ok_or_else(|| String::from("The server sent no model list."))?;
     Ok(list.iter().filter_map(|m| {
         let id = m.get("id").or_else(|| m.get("name")).and_then(Value::as_str)?;
-        Some(ModelInfo { id: id.into(), owned_by: m.str_of("owned_by").into() })
+        Some(ModelInfo { id: id.into(), owned_by: m.str_of("owned_by").into(), context: context_of(m) })
     }).collect())
 }
 
@@ -332,5 +357,9 @@ mod tests {
         let m = parse_models(r#"{"object":"list","data":[{"id":"qwen3:8b","owned_by":"library"},{"id":"llama3.2"}]}"#).unwrap();
         assert_eq!(m.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["qwen3:8b", "llama3.2"]);
         assert_eq!(parse_models(r#"{"models":[{"name":"gemma3:4b"}]}"#).unwrap()[0].id, "gemma3:4b");
+        assert_eq!(m[0].context, 0);
+        let c = parse_models(r#"{"data":[{"id":"a","context_length":131072},{"id":"b","meta":{"n_ctx_train":32768}}]}"#).unwrap();
+        assert_eq!((c[0].context, c[1].context), (131_072, 32_768));
+        assert_eq!(context_used(Usage { prompt: 9, completion: 4 }), 13);
     }
 }

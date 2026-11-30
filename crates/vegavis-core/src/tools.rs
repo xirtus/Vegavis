@@ -15,6 +15,9 @@ pub enum Risk {
     Pure,
     /// Reads the person's files or the web.
     Read,
+    /// Changes Vegavis's own soul, name or memory: runs at once, shown as a diff the
+    /// person can undo.
+    Own,
     /// Writes files or changes settings.
     Write,
     /// Starts programs or commands.
@@ -44,6 +47,25 @@ impl ToolSpec {
     }
 }
 
+/// A tool known only at run time: an MCP server's, named `<server>__<tool>`. It
+/// joins the built-in ones in a request and is gated by its risk like them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tool {
+    pub name: String,
+    pub label: String,
+    pub description: String,
+    /// JSON Schema of the arguments, as JSON text.
+    pub parameters: String,
+    pub risk: Risk,
+}
+
+impl Tool {
+    pub fn to_wire(&self) -> Value {
+        let params = json::parse(&self.parameters).unwrap_or(Value::Object(Vec::new()));
+        obj([("type", "function".into()), ("function", obj([("name", self.name.as_str().into()), ("description", self.description.as_str().into()), ("parameters", params)]))])
+    }
+}
+
 /// Vegavis's own tools. MCP servers' tools join these in stage V4 (see docs/vegavis/PLAN.md).
 pub const BUILTIN: &[ToolSpec] = &[
     ToolSpec {
@@ -67,9 +89,99 @@ pub const BUILTIN: &[ToolSpec] = &[
         parameters: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#, risk: Risk::Read,
     },
     ToolSpec {
+        name: "search_files", label: "Search files",
+        description: "Searches the text of every file under a folder (the project folder, or Vegavis's own space) for a word or phrase, and lists matching lines as path:line: text. Lower-case patterns ignore case. Build output and .git are skipped.",
+        parameters: r#"{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"Folder to search, relative; \"\" for the whole project"}},"required":["pattern"]}"#, risk: Risk::Read,
+    },
+    ToolSpec {
+        name: "qlue", label: "Run a Qlue command",
+        description: "Runs a line of Qlue, SexOS's shell (structured pipelines), read-only, in the chat's folder (\"/\" is its top): ls, open, where, sort-by, select, get, lines, length, math sum, from/to json, help. For example: ls | where size > 1mb | sort-by size; open notes.json | get items | where done == false. Programs don't run here; to change files use qlue_write.",
+        parameters: r#"{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}"#, risk: Risk::Read,
+    },
+    ToolSpec {
+        name: "qlue_write", label: "Run a Qlue command that changes files",
+        description: "Runs a line of Qlue that may change files in the chat's folder (mkdir, mv, cp, rm, save, > file). The person sees the command and is asked first, and can roll the changes back. Use qlue for anything that only reads.",
+        parameters: r#"{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}"#, risk: Risk::Write,
+    },
+    ToolSpec {
         name: "write_file", label: "Write a file",
-        description: "Writes text to a file in Vegavis's own space or a folder the person opened, replacing it if it exists. The person is asked first.",
+        description: "Writes text to a file in Vegavis's own space or a folder the person opened, replacing it if it exists. Prefer edit_file to change part of a file. The person is asked first, and can roll it back.",
         parameters: r#"{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}"#, risk: Risk::Write,
+    },
+    ToolSpec {
+        name: "edit_file", label: "Edit a file",
+        description: "Changes part of a text file: replaces old_text, copied exactly from the file (with its indentation) and unique in it, by new_text. Read the file first. Set replace_all to change every occurrence. The person sees the diff and is asked first, and can roll it back.",
+        parameters: r#"{"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["path","old_text","new_text"]}"#, risk: Risk::Write,
+    },
+    ToolSpec {
+        name: "use_skill", label: "Use a skill",
+        description: "Loads a skill: the instructions for a kind of task the person set up (the skills are listed in the system prompt). Call it before doing that kind of task, then follow what it says.",
+        parameters: r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}"#, risk: Risk::Read,
+    },
+    ToolSpec {
+        name: "web_search", label: "Search the web",
+        description: "Searches the web and answers the top results: title, address and a snippet each. Then read the useful pages with web_fetch.",
+        parameters: r#"{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}"#, risk: Risk::Read,
+    },
+    ToolSpec {
+        name: "web_fetch", label: "Read a web page",
+        description: "Reads a web page as text, with its links numbered and listed at the end so you can follow them.",
+        parameters: r#"{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}"#, risk: Risk::Read,
+    },
+    ToolSpec {
+        name: "delegate", label: "Hand a task to a helper",
+        description: "Starts a helper agent on a self-contained task (research, comparing sources, reading several pages) and answers with its findings. Helpers work at the same time: call delegate several times in one turn for independent parts. A helper can search and read the web and calculate, but can't change anything or see this chat, so put everything it needs in the task.",
+        parameters: r#"{"type":"object","properties":{"task":{"type":"string","description":"What to find out or do, with all the context it needs"},"persona":{"type":"string","description":"Optional: a persona name to work as"}},"required":["task"]}"#, risk: Risk::Read,
+    },
+    ToolSpec {
+        name: "http_request", label: "Call a web API",
+        description: "Sends an HTTP request (an API call) and answers the status and body. Where a secret belongs (a token in a header), write {{secret NAME}}: Vegavis fills it in as the request leaves, only for the hosts that secret allows; you never see the value. list_secrets names them.",
+        parameters: r#"{"type":"object","properties":{"method":{"type":"string","description":"GET, POST, PUT, PATCH or DELETE"},"url":{"type":"string"},"headers":{"type":"object","additionalProperties":{"type":"string"}},"body":{"type":"string"}},"required":["url"]}"#, risk: Risk::Write,
+    },
+    ToolSpec {
+        name: "list_secrets", label: "List secrets",
+        description: "The names of the secrets the person keeps for you and the hosts each may go to (never their values).",
+        parameters: r#"{"type":"object","properties":{}}"#, risk: Risk::Read,
+    },
+    ToolSpec {
+        name: "remember", label: "Remember",
+        description: "Keeps one short, lasting fact in your memory (MEMORY.md), dated, for every later chat: something about the person, their work, their preferences or a decision. Never passwords or other secrets.",
+        parameters: r#"{"type":"object","properties":{"fact":{"type":"string","description":"One fact, in a sentence"}},"required":["fact"]}"#, risk: Risk::Own,
+    },
+    ToolSpec {
+        name: "forget", label: "Forget",
+        description: "Removes the memories (lines of MEMORY.md) that contain the given text, when they are wrong or no longer true, or the person asks you to forget.",
+        parameters: r#"{"type":"object","properties":{"text":{"type":"string","description":"Words the memories to remove contain"}},"required":["text"]}"#, risk: Risk::Own,
+    },
+    ToolSpec {
+        name: "update_soul", label: "Update my soul",
+        description: "Rewrites your SOUL.md: who you are, your voice, values and limits. Send the whole new file, and say why. Use it when the person asks you to change, or when you have learned who you want to be.",
+        parameters: r#"{"type":"object","properties":{"soul":{"type":"string","description":"The whole new SOUL.md, in Markdown"},"why":{"type":"string"}},"required":["soul"]}"#, risk: Risk::Own,
+    },
+    ToolSpec {
+        name: "set_name", label: "Change my name",
+        description: "Changes the name you go by (in IDENTITY.md). Use it when the person gives you a name or asks you to choose one.",
+        parameters: r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}"#, risk: Risk::Own,
+    },
+    ToolSpec {
+        name: "create_routine", label: "Make a routine",
+        description: "Makes a standing goal you work on by yourself on a schedule, in its own chat: checking, watching, summarizing, reminding. Use it when the person asks for something repeated or ongoing (\"every morning\", \"tell me when\").",
+        parameters: r#"{"type":"object","properties":{"title":{"type":"string","description":"A short name"},"task":{"type":"string","description":"What to do each time, with everything needed to do it"},"every":{"type":"string","description":"\"every 30 minutes\", \"every 6 hours\", \"daily at 08:00\""}},"required":["title","task","every"]}"#, risk: Risk::Write,
+    },
+    ToolSpec {
+        name: "list_routines", label: "List routines",
+        description: "The routines (standing goals) there are, how often they run and whether they are on.",
+        parameters: r#"{"type":"object","properties":{}}"#, risk: Risk::Read,
+    },
+    ToolSpec {
+        name: "cancel_routine", label: "Stop a routine",
+        description: "Deletes the routine with this title, when its goal is met or the person asks.",
+        parameters: r#"{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}"#, risk: Risk::Write,
+    },
+    ToolSpec {
+        name: "notify", label: "Notify",
+        description: "Shows the person a notification now (through Bell). Use it in routines when something needs their attention; keep it to one line and a short body.",
+        parameters: r#"{"type":"object","properties":{"title":{"type":"string"},"text":{"type":"string"}},"required":["title"]}"#, risk: Risk::Own,
     },
     ToolSpec {
         name: "open_program", label: "Open a program",

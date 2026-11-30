@@ -33,11 +33,15 @@ pub struct Message {
     pub tool_call_id: String,
     /// Seconds since 1970 when it was written (0 when unknown).
     pub at: u64,
+    /// The answer exactly as an Anthropic-style server sent it (its `content` blocks as
+    /// JSON, thinking signatures included), sent back unchanged to that kind of server;
+    /// empty otherwise.
+    pub blocks: String,
 }
 
 impl Message {
     pub fn new(role: Role, content: &str) -> Message {
-        Message { role, content: content.into(), reasoning: String::new(), tool_calls: Vec::new(), tool_call_id: String::new(), at: 0 }
+        Message { role, content: content.into(), reasoning: String::new(), tool_calls: Vec::new(), tool_call_id: String::new(), at: 0, blocks: String::new() }
     }
     pub fn tool_result(call_id: &str, content: &str) -> Message {
         let mut m = Message::new(Role::Tool, content);
@@ -70,6 +74,7 @@ impl Message {
         if let Value::Object(o) = &mut v {
             if !self.reasoning.is_empty() { o.push(("reasoning".into(), self.reasoning.as_str().into())); }
             if self.at != 0 { o.push(("at".into(), self.at.into())); }
+            if let Ok(b) = crate::json::parse(&self.blocks) { o.push(("blocks".into(), b)); }
         }
         v
     }
@@ -86,6 +91,7 @@ impl Message {
         m.reasoning = v.str_of("reasoning").into();
         m.tool_call_id = v.str_of("tool_call_id").into();
         m.at = v.get("at").and_then(Value::as_u64).unwrap_or(0);
+        if let Some(b) = v.get("blocks").filter(|b| b.as_array().is_some()) { m.blocks = b.to_json(); }
         if let Some(calls) = v.get("tool_calls").and_then(Value::as_array) {
             for c in calls {
                 let f = c.get("function");
@@ -116,7 +122,14 @@ pub struct Sampling {
     pub min_p: Option<f32>,
     pub repeat_penalty: Option<f32>,
     pub seed: Option<u64>,
+    /// How hard a thinking model works before answering: `low`, `medium`, `high` or
+    /// `max` (sent as `reasoning_effort` / Anthropic's `output_config.effort`); empty
+    /// leaves it to the server.
+    pub effort: String,
 }
+
+/// The effort levels a chat can pick.
+pub const EFFORTS: [&str; 4] = ["low", "medium", "high", "max"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chat {
@@ -130,13 +143,40 @@ pub struct Chat {
     /// Names of the tools this chat may use ([`crate::tools`]).
     pub tools: Vec<String>,
     pub created: u64,
+    /// The project folder the file tools work in (a path the person chose); empty for
+    /// Vegavis's own space.
+    pub project: String,
+    /// The name of the provider (Settings) this chat asks; empty for the model server
+    /// Vegavis found by itself (Zebra).
+    pub provider: String,
+    /// Kept at the top of the chat list.
+    pub pinned: bool,
+    /// The persona it started from (its name), if any.
+    pub persona: String,
 }
 
 pub const DEFAULT_SYSTEM: &str = "You are Vegavis, the assistant built into SexOS. Answer clearly and briefly, use Markdown, and say when you are unsure. When a tool would help, call it.";
 
 impl Chat {
     pub fn new() -> Chat {
-        Chat { title: String::new(), model: String::new(), system: DEFAULT_SYSTEM.into(), messages: Vec::new(), sampling: Sampling::default(), tools: Vec::new(), created: 0 }
+        Chat { title: String::new(), model: String::new(), system: DEFAULT_SYSTEM.into(), messages: Vec::new(), sampling: Sampling::default(), tools: Vec::new(), created: 0, project: String::new(), provider: String::new(), pinned: false, persona: String::new() }
+    }
+
+    /// A new chat with this one's settings and its messages up to and including
+    /// `index`, to try another direction from there. A cut inside a tool round (calls
+    /// without all their results) moves back to before that round.
+    pub fn fork(&self, index: usize) -> Chat {
+        let mut c = self.clone();
+        c.messages.truncate(index.saturating_add(1).min(self.messages.len()));
+        // The newest assistant turn that called tools needs every result after it.
+        while let Some(at) = c.messages.iter().rposition(|m| !m.tool_calls.is_empty()) {
+            let answered = c.messages[at].tool_calls.iter().all(|t| c.messages[at + 1..].iter().any(|m| m.tool_call_id == t.id));
+            if answered { break; }
+            c.messages.truncate(at);
+        }
+        c.title = alloc::format!("{} (branch)", self.display_title());
+        c.pinned = false;
+        c
     }
 
     /// The title to show: the chosen one, or the first words of the first question.
@@ -174,6 +214,27 @@ pub fn title_from(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::json::parse;
+
+    #[test]
+    fn forks_at_a_clean_point() {
+        let mut c = Chat::new();
+        c.title = "Plan".into();
+        c.pinned = true;
+        c.messages.push(Message::new(Role::User, "a"));
+        let mut call = Message::new(Role::Assistant, "");
+        call.tool_calls.push(ToolCall { id: "t1".into(), name: "calculate".into(), arguments: "{}".into() });
+        call.tool_calls.push(ToolCall { id: "t2".into(), name: "calculate".into(), arguments: "{}".into() });
+        c.messages.push(call);
+        c.messages.push(Message::tool_result("t1", "1"));
+        c.messages.push(Message::tool_result("t2", "2"));
+        c.messages.push(Message::new(Role::Assistant, "done"));
+        assert_eq!(c.fork(4).messages.len(), 5);
+        assert_eq!(c.fork(3).messages.len(), 4);
+        // Between the two results: back to before the calls.
+        assert_eq!(c.fork(2).messages.len(), 1);
+        let f = c.fork(0);
+        assert_eq!((f.title.as_str(), f.pinned, f.messages.len()), ("Plan (branch)", false, 1));
+    }
 
     #[test]
     fn wire_form() {

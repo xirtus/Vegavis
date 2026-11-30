@@ -5,7 +5,9 @@
 //! program (its in-process Session API) fits the same trait, so the window never knows
 //! which one it talks to.
 use crate::http::{Endpoint, Response};
+use crate::anthropic::Translator;
 use crate::openai::{parse_models, ModelInfo, Sse};
+use crate::provider::Kind;
 use alloc::{boxed::Box, format, string::String, vec::Vec};
 
 /// A connection's bytes, both ways.
@@ -36,15 +38,22 @@ pub struct HttpBackend<C: Connector> {
     pub endpoint: Endpoint,
     pub key: String,
     pub connector: C,
+    /// Which API the server speaks; Anthropic answers are translated as they arrive.
+    pub kind: Kind,
 }
 
 impl<C: Connector> HttpBackend<C> {
-    pub fn new(endpoint: Endpoint, key: &str, connector: C) -> Self { HttpBackend { endpoint, key: key.into(), connector } }
+    pub fn new(endpoint: Endpoint, key: &str, connector: C) -> Self { HttpBackend { endpoint, key: key.into(), connector, kind: Kind::OpenAi } }
+    pub fn with_kind(mut self, kind: Kind) -> Self { self.kind = kind; self }
 
     fn exchange(&mut self, method: &str, path: &str, body: Option<&str>, stream: bool, on_body: &mut dyn FnMut(&Response, &[u8]) -> Flow) -> Result<Response, String> {
         let mut t = self.connector.connect(&self.endpoint)?;
-        let key = if self.key.is_empty() { None } else { Some(self.key.as_str()) };
-        t.write_all(&self.endpoint.request(method, path, body, key, stream))?;
+        let accept = if stream { "text/event-stream" } else { "application/json" };
+        let bytes = match self.kind {
+            Kind::OpenAi => self.endpoint.request(method, path, body, Some(self.key.as_str()), stream),
+            Kind::Anthropic => self.endpoint.request_with(method, path, body, None, accept, &[("x-api-key", self.key.as_str()), ("anthropic-version", crate::anthropic::VERSION)]),
+        };
+        t.write_all(&bytes)?;
         let mut r = Response::new();
         let mut buf = alloc::vec![0u8; 16 * 1024];
         let mut part = Vec::new();
@@ -69,20 +78,29 @@ impl<C: Connector> HttpBackend<C> {
 impl<C: Connector> Backend for HttpBackend<C> {
     fn chat(&mut self, body: &str, sink: &mut dyn FnMut(&str) -> Flow) -> Result<(), String> {
         let mut sse = Sse::new();
+        let mut tr = Translator::new();
+        let anthropic = self.kind == Kind::Anthropic;
+        // Anthropic events become OpenAI-style chunks before the sink sees them.
+        let mut feed = |d: &str, sink: &mut dyn FnMut(&str) -> Flow| -> Flow {
+            if !anthropic { return sink(d); }
+            for c in tr.event(d) { if sink(&c) == Flow::Stop { return Flow::Stop; } }
+            Flow::More
+        };
         let mut whole: Vec<u8> = Vec::new();
         let mut stopped = false;
         let mut streaming: Option<bool> = None;
-        let r = self.exchange("POST", "/chat/completions", Some(body), true, &mut |r, bytes| {
+        let path = if anthropic { "/messages" } else { "/chat/completions" };
+        let r = self.exchange("POST", path, Some(body), true, &mut |r, bytes| {
             let is_sse = *streaming.get_or_insert_with(|| r.status < 300 && r.header("content-type").is_some_and(|c| c.contains("event-stream")));
             if !is_sse { whole.extend_from_slice(bytes); return Flow::More; }
             let mut flow = Flow::More;
-            sse.feed(bytes, |d| { if flow == Flow::More { flow = sink(d); } });
+            sse.feed(bytes, |d| { if flow == Flow::More { flow = feed(d, sink); } });
             if flow == Flow::Stop { stopped = true; }
             flow
         })?;
         if stopped { return Ok(()); }
         if streaming == Some(true) {
-            sse.finish(|d| { sink(d); });
+            sse.finish(|d| { feed(d, sink); });
             return Ok(());
         }
         let text = String::from_utf8_lossy(&whole);
@@ -90,13 +108,14 @@ impl<C: Connector> Backend for HttpBackend<C> {
             return Err(format!("The server answered {}: {}", r.status, text.chars().take(200).collect::<String>().trim()));
         }
         // A whole JSON answer (or a JSON error): the assembler reads either.
-        sink(&text);
+        if anthropic { sink(&crate::anthropic::whole(&text)); } else { sink(&text); }
         Ok(())
     }
 
     fn models(&mut self) -> Result<Vec<ModelInfo>, String> {
         let mut whole = Vec::new();
-        let r = self.exchange("GET", "/models", None, false, &mut |_, b| { whole.extend_from_slice(b); Flow::More })?;
+        let path = if self.kind == Kind::Anthropic { "/models?limit=1000" } else { "/models" };
+        let r = self.exchange("GET", path, None, false, &mut |_, b| { whole.extend_from_slice(b); Flow::More })?;
         let text = String::from_utf8_lossy(&whole);
         if r.status >= 400 { return Err(format!("The server answered {} to the model list.", r.status)); }
         parse_models(&text)
@@ -170,5 +189,24 @@ mod tests {
         assert!(b.chat("{}", &mut |_| Flow::More).unwrap_err().contains("without answering"));
         let (mut b, _) = backend(b"HTTP/1.1 200 OK\r\nContent-Length: 28\r\n\r\n{\"data\":[{\"id\":\"zebra-3b\"}]}", 4);
         assert_eq!(b.models().unwrap()[0].id, "zebra-3b");
+    }
+
+    #[test]
+    fn speaks_anthropic() {
+        let wire: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":5}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+        let (b, sent) = backend(wire, 13);
+        let mut b = b.with_kind(Kind::Anthropic);
+        b.key = "sk-test".into();
+        let mut a = Assembler::new();
+        b.chat("{}", &mut |d| { a.event(d); Flow::More }).unwrap();
+        assert_eq!(a.message.content, "Hello");
+        assert!(a.done && a.message.blocks.contains("Hello"));
+        let req = String::from_utf8(sent.borrow().clone()).unwrap();
+        assert!(req.starts_with("POST /v1/messages HTTP/1.1\r\n"));
+        assert!(req.contains("x-api-key: sk-test\r\n") && req.contains("anthropic-version: ") && !req.contains("Authorization"));
+        let (b, _) = backend(b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 86\r\n\r\n{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"}}", 50);
+        let mut a = Assembler::new();
+        b.with_kind(Kind::Anthropic).chat("{}", &mut |d| { a.whole(d); Flow::More }).unwrap();
+        assert!(a.error.unwrap().contains("invalid x-api-key"));
     }
 }
