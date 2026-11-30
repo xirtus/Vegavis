@@ -281,25 +281,17 @@ fn trim_tail(s: &str) -> &str {
     }
 }
 
-/// Where the JSON object that ends `s` (with its last `}`) starts: braces matched
-/// outside strings, from the end.
+/// Where the JSON object that ends `s` starts: the nearest `{` (walking back, at most
+/// 64 of them) from which the rest of `s` parses as one object. Braces in the prose
+/// before it don't matter.
 fn object_start(s: &str) -> Option<usize> {
-    let b = s.as_bytes();
-    // Forward scan keeps string state right; remember each depth-0 opening.
-    let (mut depth, mut in_str, mut esc, mut start) = (0i32, false, false, None);
-    for (i, &c) in b.iter().enumerate() {
-        if in_str {
-            if esc { esc = false; } else if c == b'\\' { esc = true; } else if c == b'"' { in_str = false; }
-            continue;
-        }
-        match c {
-            b'"' if depth > 0 => in_str = true,
-            b'{' => { if depth == 0 { start = Some(i); } depth += 1; }
-            b'}' if depth > 0 => depth -= 1,
-            _ => {}
-        }
+    let mut end = s.len();
+    for _ in 0..64 {
+        let i = s[..end].rfind('{')?;
+        if matches!(json::parse(&s[i..]), Ok(Value::Object(_))) { return Some(i); }
+        end = i;
     }
-    (depth == 0).then_some(start).flatten()
+    None
 }
 
 /// A model the server offers (`GET /v1/models`).
@@ -348,6 +340,9 @@ mod tests {
         // JSON in the middle of an answer, or without parameters, stays text.
         assert!(super::text_tool_calls("Use {\"name\":\"x\",\"parameters\":{}} like this.").1.is_empty());
         assert!(super::text_tool_calls("{\"name\":\"Ada\",\"age\":36}").1.is_empty());
+        // A lone brace in the prose before the call doesn't hide it.
+        let (t, c) = super::text_tool_calls("I will search for the literal `{`.\n{\"name\":\"web_search\",\"parameters\":{\"query\":\"rust brace\"}}");
+        assert_eq!((t.as_str(), c.len()), ("I will search for the literal `{`.", 1));
     }
 
     use super::*;
