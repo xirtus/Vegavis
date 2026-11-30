@@ -398,11 +398,82 @@ pub fn describe(name: &str, args: &str) -> String {
 /// The schema list a request carries for the chat's enabled tools.
 pub fn specs_for(names: &[String]) -> Vec<ToolSpec> { names.iter().filter_map(|n| find(n)).cloned().collect() }
 
+/// The tools a short request describes in full: the everyday ones, plus the file
+/// tools when the chat works in a project folder. Everything else is listed by name
+/// in [`index`] and reached through [`USE_TOOL`].
+pub fn core(project: bool) -> &'static [&'static str] {
+    if project {
+        &["current_time", "calculate", "web_search", "web_fetch", "remember", "list_folder", "read_file", "search_files", "edit_file"]
+    } else {
+        &["current_time", "calculate", "web_search", "web_fetch", "remember"]
+    }
+}
+
+/// The one tool that reaches every tool [`index`] lists.
+pub const USE_TOOL: ToolSpec = ToolSpec {
+    name: "use_tool", label: "Use a tool",
+    description: "Use one of the other tools listed under 'More tools' in your instructions.",
+    parameters: r#"{"type":"object","properties":{"name":{"type":"string","description":"The tool's name"},"arguments":{"type":"object","description":"Its arguments"}},"required":["name"]}"#,
+    risk: Risk::Pure,
+};
+
+/// A tool's argument names from its JSON Schema, for one line of the index.
+fn signature(name: &str, parameters: &str) -> String {
+    let args = json::parse(parameters).ok().and_then(|v| match v.get("properties") { Some(Value::Object(o)) => Some(o.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>().join(", ")), _ => None }).unwrap_or_default();
+    format!("{name}({args})")
+}
+
+/// The short list of the tools outside the core, for the end of the system prompt:
+/// one line each, a few tokens where a full schema takes a hundred. A request built
+/// with it stays the same from one question to the next, so a server that keeps its
+/// processed prompt (Zebra does) reads it once.
+pub fn index(names: &[String], extra: &[Tool], project: bool) -> String {
+    let core = core(project);
+    let mut lines: Vec<String> = specs_for(names).iter().filter(|t| !core.contains(&t.name)).map(|t| format!("- {}: {}", signature(t.name, t.parameters), t.label)).collect();
+    lines.extend(extra.iter().map(|t| format!("- {}: {}", signature(&t.name, &t.parameters), if t.label.is_empty() { first_sentence(&t.description) } else { t.label.clone() })));
+    if lines.is_empty() { return String::new(); }
+    format!("\n\nMore tools, used through use_tool with their name and arguments, for example use_tool({{\"name\": \"qlue\", \"arguments\": {{\"command\": \"ls\"}}}}):\n{}", lines.join("\n"))
+}
+
+fn first_sentence(s: &str) -> String {
+    let end = s.find(". ").map_or(s.len(), |i| i + 1);
+    s[..end].chars().take(100).collect()
+}
+
+/// A `use_tool` call as the call it stands for: (name, arguments as JSON text).
+pub fn unwrap_use_tool(name: &str, args: &str) -> Option<(String, String)> {
+    if name != USE_TOOL.name { return None; }
+    let a = arguments(args).ok()?;
+    let inner = a.str_of("name");
+    if inner.is_empty() || inner == USE_TOOL.name { return None; }
+    let rest = match a.get("arguments") {
+        Some(Value::String(s)) => s.clone(),
+        Some(v) => v.to_json(),
+        None => String::from("{}"),
+    };
+    Some((inner.into(), rest))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn close(a: f64, b: f64) -> bool { (a - b).abs() < 1e-9 * b.abs().max(1.0) }
+
+    #[test]
+    fn short_index() {
+        let names = default_set();
+        let idx = index(&names, &[], false);
+        assert!(idx.contains("- qlue(command): Run a Qlue command"), "{idx}");
+        assert!(!idx.contains("- calculate("), "core tools are sent in full");
+        let full: usize = specs_for(&names).iter().map(|t| t.to_wire().to_json().len()).sum();
+        let short: usize = idx.len() + core(false).iter().map(|n| find(n).unwrap().to_wire().to_json().len()).sum::<usize>() + USE_TOOL.to_wire().to_json().len();
+        assert!(short * 2 < full, "short {short} vs full {full}");
+        assert_eq!(unwrap_use_tool("use_tool", r#"{"name":"qlue","arguments":{"command":"ls"}}"#), Some(("qlue".into(), r#"{"command":"ls"}"#.into())));
+        assert_eq!(unwrap_use_tool("use_tool", r#"{"name":"qlue","arguments":"{\"command\":\"ls\"}"}"#), Some(("qlue".into(), r#"{"command":"ls"}"#.into())));
+        assert_eq!(unwrap_use_tool("use_tool", r#"{"name":"use_tool"}"#), None);
+        assert_eq!(unwrap_use_tool("qlue", "{}"), None);
+    }
 
     #[test]
     fn arithmetic() {
