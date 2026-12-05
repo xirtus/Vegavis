@@ -153,13 +153,40 @@ pub struct Chat {
     pub pinned: bool,
     /// The persona it started from (its name), if any.
     pub persona: String,
+    /// Soma crafts (LoRA adapters) mounted for this chat. Zebra applies them per
+    /// request; other servers ignore the field.
+    pub crafts: Vec<CraftMount>,
+}
+
+/// One craft mounted on a chat: its verified content hash (what Zebra knows it by,
+/// `blake3:…`), how strongly to apply it, and a name to show.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CraftMount {
+    pub id: String,
+    pub scale: f32,
+    pub name: String,
+}
+
+impl CraftMount {
+    /// The request form Zebra reads: `{"id": HASH, "scale": S}`.
+    pub fn to_wire(&self) -> Value {
+        crate::json::obj([("id", self.id.as_str().into()), ("scale", self.scale.into())])
+    }
+    pub fn to_file(&self) -> Value {
+        crate::json::obj([("id", self.id.as_str().into()), ("scale", self.scale.into()), ("name", self.name.as_str().into())])
+    }
+    pub fn from_value(v: &Value) -> Option<CraftMount> {
+        let id = v.get("id").and_then(Value::as_str)?;
+        if id.is_empty() { return None; }
+        Some(CraftMount { id: id.into(), scale: v.get("scale").and_then(Value::as_f64).unwrap_or(1.0) as f32, name: v.str_of("name").into() })
+    }
 }
 
 pub const DEFAULT_SYSTEM: &str = "You are Vegavis, the assistant built into SexOS. Answer clearly and briefly, use Markdown, and say when you are unsure. When a tool would help, call it.";
 
 impl Chat {
     pub fn new() -> Chat {
-        Chat { title: String::new(), model: String::new(), system: DEFAULT_SYSTEM.into(), messages: Vec::new(), sampling: Sampling::default(), tools: Vec::new(), created: 0, project: String::new(), provider: String::new(), pinned: false, persona: String::new() }
+        Chat { title: String::new(), model: String::new(), system: DEFAULT_SYSTEM.into(), messages: Vec::new(), sampling: Sampling::default(), tools: Vec::new(), created: 0, project: String::new(), provider: String::new(), pinned: false, persona: String::new(), crafts: Vec::new() }
     }
 
     /// A new chat with this one's settings and its messages up to and including
