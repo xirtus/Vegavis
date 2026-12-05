@@ -29,6 +29,8 @@ pub fn chat_request_with(chat: &Chat, tools: &[ToolSpec], extra: &[crate::tools:
     // OpenAI-style servers know low/medium/high.
     if !s.effort.is_empty() { o.push(("reasoning_effort".into(), (if s.effort == "max" { "high" } else { s.effort.as_str() }).into())); }
     if !s.stop.is_empty() { o.push(("stop".into(), Value::Array(s.stop.iter().map(|x| x.as_str().into()).collect()))); }
+    // Zebra's per-request LoRA field; unknown fields are ignored by other servers.
+    if !chat.crafts.is_empty() { o.push(("crafts".into(), Value::Array(chat.crafts.iter().map(crate::chat::CraftMount::to_wire).collect()))); }
     if !tools.is_empty() || !extra.is_empty() {
         o.push(("tools".into(), Value::Array(tools.iter().map(ToolSpec::to_wire).chain(extra.iter().map(crate::tools::Tool::to_wire)).collect())));
         o.push(("tool_choice".into(), "auto".into()));
@@ -367,6 +369,10 @@ mod tests {
         c.sampling = Sampling { temperature: Some(0.7), max_tokens: Some(512), stop: vec!["###".into()], ..Sampling::default() };
         let body = chat_request(&c, &[], true);
         assert_eq!(body, r####"{"model":"qwen3-8b","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi"}],"stream":true,"stream_options":{"include_usage":true},"temperature":0.7,"max_tokens":512,"stop":["###"]}"####);
+        let mut c2 = Chat::new();
+        c2.system.clear();
+        c2.crafts.push(crate::chat::CraftMount { id: "blake3:65af".into(), scale: 0.5, name: "rust-nostd".into() });
+        assert!(chat_request(&c2, &[], false).contains(r#""crafts":[{"id":"blake3:65af","scale":0.5}]"#));
     }
 
     #[test]
